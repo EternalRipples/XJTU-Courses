@@ -1,0 +1,85 @@
+{
+  "manifest_version": 3,
+  "name": "XJTU Courses",
+  "short_name": "XJTU Courses",
+  "version": "1.0.0",
+  "description": "XJTU Courses — 西安交通大学本科生选课增强、中签概率预测与可视化排课工作台。",
+  "permissions": [
+    "activeTab",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://xkfw.xjtu.edu.cn/*",
+    "http://xkfw.xjtu.edu.cn/*",
+    "https://webvpn.xjtu.edu.cn/*"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://xkfw.xjtu.edu.cn/*",
+        "http://xkfw.xjtu.edu.cn/*",
+        "https://webvpn.xjtu.edu.cn/*"
+      ],
+      "js": [
+        "src/config.js",
+        "src/diagnostics.js",
+        "adapters/xjtu/constants.js",
+        "adapters/xjtu/parser.js",
+        "adapters/xjtu/client.js",
+        "adapters/xjtu/index.js",
+        "src/probability.js",
+        "src/suggest.js",
+        "src/state.js",
+        "src/export.js",
+        "src/render.js",
+        "src/ai.js",
+        "src/update.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "content.css"
+      ],
+      "matches": [
+        "https://xkfw.xjtu.edu.cn/*",
+        "http://xkfw.xjtu.edu.cn/*",
+        "https://webvpn.xjtu.edu.cn/*"
+      ]
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "xjtu-courses@xjtu.community",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ],
+        "optional": []
+      }
+    }
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "XJTU Courses — 西交选课工作台",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png",
+      "48": "icons/48.png",
+      "128": "icons/128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  }
+}

@@ -1,0 +1,48 @@
+# Dependencies & build / staging outputs
+node_modules/
+dist/
+build/
+out/
+tmp/
+temp/
+.cache/
+*.zip
+*.xpi
+*.crx
+
+# Real-device diagnostic captures, raw traffic dumps & private data (NEVER commit!)
+*-sanitized-diagnostic-*.json
+*diagnostic*.json
+*.har
+*.pcap
+*.pcapng
+*.chls
+*.saz
+captures/
+raw-captures/
+dumps/
+scratch/
+real_report*.json
+real-report*.json
+
+# Secrets & environment variables
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Logs, OS & editor temp files
+logs/
+*.log
+*.tmp
+*.bak
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+__pycache__/
+*.pyc

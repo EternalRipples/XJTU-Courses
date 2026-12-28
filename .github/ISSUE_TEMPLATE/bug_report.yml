@@ -1,0 +1,57 @@
+name: Bug 反馈（问题报告）
+description: 反馈界面显示异常、排课/判冲错误、导出失败或其他使用问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确认**不要包含任何个人敏感信息**（学号、姓名、Token、Cookie、完整 WebVPN 加密路径等）。
+  - type: dropdown
+    id: browser
+    attributes:
+      label: 浏览器与版本
+      options:
+        - Chrome
+        - Edge
+        - Firefox
+        - 其他 Chromium 浏览器
+    validations:
+      required: true
+  - type: dropdown
+    id: env
+    attributes:
+      label: 访问环境
+      options:
+        - 公网直连 (xkfw.xjtu.edu.cn，校内外含手机流量)
+        - 校外 WebVPN (webvpn.xjtu.edu.cn)
+        - 本地模拟服务器 (127.0.0.1:8765)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 扩展版本与显示缩放（DPI）
+      placeholder: "例如：v1.0.0 · Windows 125% / 150% 缩放"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: "1. 点击了哪个分类/按钮\n2. 预期行为是什么\n3. 实际发生了什么（是否影响原生选课页面）"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 控制台错误或已脱敏诊断摘要（可选）
+      description: 如粘贴控制台日志，请确认已删除任何学号/Token/Cookie。
+      render: text
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 隐私自查确认
+      options:
+        - label: 我已确认提交内容和截图中不包含学号、姓名、Token、Cookie 等个人敏感信息
+          required: true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 真机联调与脱敏抓包指南 (REAL_TESTING.md)
+    url: https://github.com/EternalRipples/XJTU-Courses/blob/main/docs/REAL_TESTING.md
+    about: 协助排查新轮次接口或字段变化前请先阅读脱敏说明
+  - name: 西交接口与 DOM 来源核查清单 (API_AUDIT.md)
+    url: https://github.com/EternalRipples/XJTU-Courses/blob/main/docs/API_AUDIT.md
+    about: 查看当前各轮次与接口的真机核验进度

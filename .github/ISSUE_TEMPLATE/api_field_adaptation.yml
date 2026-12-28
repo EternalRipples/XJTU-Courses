@@ -1,0 +1,62 @@
+name: 教务接口字段适配反馈（新轮次 / 字段变化）
+description: 反馈第二/三轮正选、实验课或后续学期西交教务接口字段变化，帮助校准 adapters/xjtu/ 适配层
+title: "[Adapter]: 西交教务接口字段适配反馈"
+labels: ["adapter", "real-testing"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### 🔒 隐私安全提醒
+        提交前请务必确认内容**不包含任何个人隐私信息**（学号、姓名、Token、Cookie、Authorization、手机号、邮箱、身份证号等）。
+        如需一键导出脱敏字段结构，可在 `src/config.js` 将 `DIAG_EXPORT_ENABLED` 临时设为 `true`，导出后维护者可用 `node scripts/diff-diagnostic.cjs <report.json>` 自动比对字段差异。
+  - type: dropdown
+    id: access_mode
+    attributes:
+      label: 访问入口
+      options:
+        - 公网直连 (xkfw.xjtu.edu.cn，校内外含手机流量)
+        - 校外 WebVPN (webvpn.xjtu.edu.cn)
+    validations:
+      required: true
+  - type: dropdown
+    id: round_type
+    attributes:
+      label: 当前选课轮次类型
+      options:
+        - 第一轮预选（志愿制）
+        - 第二轮正选（即选即得）
+        - 第三轮补退选
+        - 非选课期（仅浏览课表/已选）
+    validations:
+      required: true
+  - type: checkboxes
+    id: observations
+    attributes:
+      label: 本次实测直观体验（可多选）
+      options:
+        - label: 按 Esc 或点击右下角悬浮按钮可流畅收起并无损回到原生选课页
+        - label: 主修推荐 (TJKC) / 方案内 / 方案外课程可正常加载并显示时间地点
+        - label: 校选通识 (XGXK) / 体育课 (TYKC) / 实验课 (SYKC) 正常解析
+        - label: 已选课表与周课表正常渲染
+        - label: 单班「手动查余量 / 刷新人数」正常返回数值
+        - label: 出现局部模块降级提示（请在下方说明具体分类或接口）
+  - type: textarea
+    id: diff_notes
+    attributes:
+      label: 发现的异常现象或字段差异说明（可选）
+      placeholder: "例如：实验课 SYKC 提示字段不匹配 / 预选志愿等级未显示 / WebVPN 路径前缀不同等"
+  - type: textarea
+    id: diagnostic_json
+    attributes:
+      label: 已脱敏诊断 JSON（或将 .json 文件拖拽上传至此处）
+      description: 发送前请再次检查其中不含学号、姓名、token、Cookie、手机号、邮箱、身份证号。
+      render: json
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy_confirm
+    attributes:
+      label: 隐私脱敏确认（必选）
+      options:
+        - label: 我已肉眼检查过粘贴/上传的 JSON，确认不含学号、姓名、token、Cookie、Authorization 或其他个人隐私信息
+          required: true

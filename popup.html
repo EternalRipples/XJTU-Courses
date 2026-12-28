@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>XJTU Courses</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+:root {
+  --stage: #f4f6fa;
+  --surface: rgba(255, 255, 255, 0.94);
+  --ink: #141821;
+  --ink-soft: #4b5563;
+  --muted: #7c8594;
+  --line: rgba(15, 23, 42, 0.09);
+  --line-2: rgba(15, 23, 42, 0.16);
+  --brand: #005bac;
+  --brand-hover: #00498a;
+  --ok: #147a4b;
+  --err: #b42332;
+}
+body {
+  width: 304px;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  padding: 14px;
+  color: var(--ink);
+  background:
+    radial-gradient(ellipse 85% 65% at 15% 0%, rgba(0, 91, 172, 0.13), transparent 72%),
+    radial-gradient(ellipse 75% 60% at 88% 0%, rgba(196, 142, 42, 0.10), transparent 74%),
+    var(--stage);
+  -webkit-font-smoothing: antialiased;
+}
+.xjtu-logo {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  line-height: 1;
+}
+.xjtu-logo .tu {
+  font-family: "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--brand);
+}
+.xjtu-logo .word {
+  font-family: "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+.card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 16px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 12px 30px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.96);
+}
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.logo {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 15px;
+  font-weight: 680;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.ver {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--brand);
+  background: rgba(0, 91, 172, 0.09);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.sub {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin: 5px 0 13px;
+}
+.status {
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin-bottom: 13px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(244, 246, 250, 0.92);
+  border: 1px solid var(--line);
+  line-height: 1.48;
+}
+.status.ok { color: var(--ok); background: #eaf6f0; border-color: #b7decb; }
+.status.err { color: var(--err); background: #fceef0; border-color: #ecc1c8; }
+.btn {
+  display: block;
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 11px;
+  background: var(--brand);
+  color: #ffffff;
+  border: none;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.14s ease, transform 0.14s ease;
+}
+.btn:hover { background: var(--brand-hover); }
+.btn:active { transform: scale(0.985); }
+.btn-sub {
+  margin-top: 8px;
+  background: transparent;
+  color: var(--ink-soft);
+  border: 1px solid var(--line-2);
+  font-size: 12px;
+  padding: 8px 12px;
+}
+.btn-sub:hover { background: rgba(15, 23, 42, 0.04); color: var(--ink); }
+.btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="head">
+    <div class="logo">
+      <span class="xjtu-logo"><span class="tu">XJTU</span><span class="word">Courses</span></span>
+    </div>
+    <span class="ver" id="ver">v1.0.0</span>
+  </div>
+  <div class="sub">西交本科生选课、中签参考与可视化排课工作台</div>
+  <div id="status" class="status">正在检测当前标签页…</div>
+  <button class="btn" id="launch">启动选课工作台</button>
+  <button class="btn btn-sub" id="open-xkfw">前往本科生选课网 (xkfw)</button>
+</div>
+<script src="popup.js"></script>
+</body>
+</html>
