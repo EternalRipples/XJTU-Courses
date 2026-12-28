@@ -72,7 +72,7 @@ if (typeof document !== 'undefined') {
   const verEl = document.getElementById('ver');
 
   const manifest = _ext?.runtime?.getManifest?.() || {};
-  const versionLabel = manifest.version_name || manifest.version || '1.1.0';
+  const versionLabel = manifest.version_name || manifest.version || '1.1.1';
   if (verEl) verEl.textContent = 'v' + versionLabel.replace(/^v/, '');
 
   queryActiveTab().then(tab => {

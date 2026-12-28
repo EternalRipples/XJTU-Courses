@@ -61,7 +61,7 @@ test('scheduleRanges parses XJTU teachingPlace and teachingTimeList across winte
   assert.equal(winterRanges.length, 2);
   assert.equal(winterRanges[0].day, 1);
   assert.equal(winterRanges[0].begin, 480);
-  assert.equal(winterRanges[0].end, 580);
+  assert.equal(winterRanges[0].end, 590);
   assert.equal(winterRanges[1].day, 3);
   assert.equal(winterRanges[1].begin, 840);
   assert.equal(summerRanges[1].begin, 870);
@@ -104,7 +104,7 @@ test('detectCrossCampusWarnings flags tight Xingqing <-> iHarbor commutes but ig
 
   const warnings = NX.detectCrossCampusWarnings([xqMorning, ihNext]);
   assert.equal(warnings.length, 1);
-  assert.equal(warnings[0].gapMin, 30);
+  assert.equal(warnings[0].gapMin, 20);
   assert.equal(warnings[0].campusA, '兴庆校区');
   assert.equal(warnings[0].campusB, '创新港校区');
 

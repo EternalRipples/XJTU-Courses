@@ -17,6 +17,8 @@ jobs:
         run: node -e "JSON.parse(require('fs').readFileSync('manifest.json','utf8'))"
       - name: Run automated test suite
         run: npm test
+      - name: Run headless browser E2E smoke test
+        run: npm run test:browser
       - name: Build release packages
         run: npm run pack
       - name: Upload build artifacts

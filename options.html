@@ -137,7 +137,7 @@ h2 { font-size: 14px; margin-bottom: 10px; }
   <div class="card">
     <div class="head">
       <div class="logo"><span class="tu">XJTU</span>Courses · AI 接口域名按需授权</div>
-      <span class="badge" id="ver">v1.1.0</span>
+      <span class="badge" id="ver">v1.1.1</span>
     </div>
     <p class="desc">
       在浏览器 Manifest V3 安全模型下，挂在选课页内的脚本受网页跨域（CORS）限制；如果您使用国内 API 中转站、Azure OpenAI、自建 OneAPI / vLLM 或本地 Ollama（<code>http://127.0.0.1</code>），可在此<strong>仅针对您填写的单个域名</strong>授予后台代理权限。授权后即可无 CORS 报错调用 AI 助手，且可随时在此撤销。
@@ -148,7 +148,7 @@ h2 { font-size: 14px; margin-bottom: 10px; }
     </div>
     <div id="status" class="status" role="status"></div>
     <p class="note">
-      隐私承诺：本扩展绝不向任何未授权域名发请求；API Key 仅保存在本机浏览器扩展存储中，仅在您手动点击 AI 按钮时发往您自行配置的地址。
+      隐私承诺：本扩展绝不向任何未授权域名发请求；API Key 仅按学号哈希隔离保存在本机浏览器扩展存储中，仅在您手动点击 AI 按钮时发往您自行配置的地址。若连接本地 Ollama 遇到 HTTP 403，请在启动 Ollama 前设置环境变量 <code>OLLAMA_ORIGINS="*"</code>（或 <code>chrome-extension://*,moz-extension://*</code>）并重启 Ollama。
     </p>
   </div>
 

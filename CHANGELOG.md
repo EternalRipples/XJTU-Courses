@@ -1,5 +1,26 @@
 # 更新历史 (Changelog)
 
+## v1.1.1 (2026-12-28)
+
+**全校稳定发版收尾与安全护栏加固版**：
+
+### 1. P0 高频回归与硬 Bug 修复
+- **限流器取消不熔断 & 不卡死**：`src/config.js` 的 `createRateLimiter` 完整支持 `signal` 中断 `sleep`，遇到主动取消（`err.code === 'ABORTED'`）立即抛出且**不累加 `consecutiveErrors`、绝不触发熔断**；`content.js` 的 `ensureCategoryLoaded` 在切换分类中止旧请求时立即清理 `_catInflight[cacheKey]` 并防陈旧 aborted promise 复用，彻底避免秒切回同一分类卡死在转圈。
+- **取消志愿下拉框无防抖 `mouseover` 预取**：`src/render.js` 将志愿下拉框悬停预取改为 **280ms 防抖（`mouseout` 立即取消）+ `focusin`**，防止滚轮快速划过列表时灌爆全局串行限流队列。
+- **修复嵌套 `tcList` 分类截断判断**：`adapters/xjtu/client.js` 的 `fetchCategory` 改按未展开原始父课程条数 `rawLoadedCount` 与 `rawPages > maxPages` 判定 `truncated`，修复嵌套教学班分类因展开后总条数超过 `totalCount` 而漏显截断提示与服务端检索按钮的问题。
+- **修复状态残留与草稿索引错位**：顶栏切选课轮次时自动清空搜索词及 `#nx-filter-campus` 等全部筛选条件；在「已选 / 收藏 / 关注」标签切换顶栏校区时不再覆写 `#nx-filter-campus` 误藏其他校区已选课；`deleteDraft(idx)` 删除靠前草稿时同步修正 `previewDraftIdx` 与 `expandedDraft` 索引。
+- **收口正式版空诊断按钮**：当 `DIAG_EXPORT_ENABLED` 与 `READ_ONLY_MODE` 均关闭时，降级提示卡片隐藏「导出脱敏诊断 JSON」按钮，避免引导正式版用户导出一份空白报告。
+
+### 2. P1 兼容、隐私、本地 Ollama 与算法口径补齐
+- **AI Key & 年级按学号哈希隔离**：新增 `NX.studentScopedKey` / `loadStudentScoped` / `saveStudentScoped`，将 `aiConfig`（含 API Key）与 `grade` 按学号哈希隔离存储（跨轮次保留、多人共用电脑互不串号，自动迁移并清理旧全局键），并同步将 `PRIVACY.md` 中表述修正为更准确的「学号哈希隔离」。
+- **彻底打通 Firefox & 本地 Ollama**：`options.js` 与 `background.js` 生成扩展 Match Pattern 时自动剥离 `:port`（如 `http://127.0.0.1:11434` → `http://127.0.0.1/*`），修复带端口地址触发 `Invalid match pattern`；调用本地 Ollama 遇 `HTTP 403` 时给出配置 `OLLAMA_ORIGINS` 的明确引导；`README.md` 明确提示 Firefox 128+ 需安装打包好的 `-firefox.xpi`。
+- **修复 AI 排课返回值检查、权限防抖与公选优化器口径**：`callAI` 严格校验 `saveDraftByName` 返回值（5 份草稿满槽取消覆盖时不再误报成功）；`#xjtucourses-api` 域名权限检测增加 250ms 防抖与序号防乱序；`volunteerPlan` 与志愿面板对共用通识队列（`XGXK`）展示「共用队列期望中签门数」，消除「当前全中 100% / 最优 92% 却建议调整」的口径矛盾。
+- **零散细节与 CI 补齐**：`parseWeekSet` 与 `splitScheduleSegments` 兼容 `第1周-第16周` 和 `1-8(单),9-16周`；课表与 PNG 导出的跨校区黄虚线框精准匹配到「课程 + 星期 + 具体时段」；`.ics` 导出对 `X-WR-CALNAME` 与 `UID` 同步做 RFC 5545 75 字节折行；新增 10 项 `v1.1.1` 专项回归测试（全套共 54 项自动化测试）并将 `npm run test:browser` 接入 GitHub Actions CI。
+
+### 3. 发版前安全护栏与西交官方作息核准
+- **逐节核准西交正式作息表**：对照西安交通大学教务处正式冬春 / 夏秋作息表，将 `adapters/xjtu/constants.js` 第 1–12 节校准为每节 50 分钟（小课间 10 分钟、第 2-3 / 6-7 节大课间 20 分钟；冬春下午 14:00 起、夏秋下午 14:30 起），`docs/API_AUDIT.md` 对应条目正式转绿。
+- **未实测轮次安全护栏 & 高峰期温和限流**：针对尚未真机验证的二/三轮正选与实验课（`SYKC`）新增顶栏温和提示，默认锁定非预选轮次的「草稿批量差量提交」（`REALTIME_DRAFT_PROMOTE_ENABLED = false`）以防高峰期误退热门课；启动后后台补齐 `XGXK` 分页的请求间隔放宽至 `650ms`，对教务服务器更友好。
+
 ## v1.1.0 (2026-12-28)
 
 **全面工程审计修复与稳定性加固版（Chrome / Edge / Firefox 真正双端可用）**：

@@ -18,6 +18,8 @@ jobs:
           node-version: "22"
       - name: Run test suite
         run: npm test
+      - name: Run headless browser E2E smoke test
+        run: npm run test:browser
       - name: Pack Chrome/Edge (.zip) and Firefox (.xpi)
         run: npm run pack
       - name: Create GitHub Release

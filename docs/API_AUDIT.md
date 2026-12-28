@@ -1,7 +1,7 @@
 # 西交接口与 DOM 来源核查清单（API & DOM Provenance Audit）
 
 > [!NOTE]
-> **真机实测进度更新（2026-12-28 第一阶段预选全闭环完成）**：已于真实西安交通大学选课系统（`https://xkfw.xjtu.edu.cn/xsxkapp/sys/xsxkapp/*default/curriculavariable.do`，校内外含手机流量公网直连）完成**第一阶段预选全链路实测**，涵盖课程拉取、非空已选课表（`courseResult.do`）、实时单班人数（`capacity.do`）、单课可选志愿档位（`course/volunteer.do`）、直接填报志愿（`volunteer.do`）、直接退选（`deleteVolunteer.do`）及写后队列确认（`studentstatus.do`）。当前 `v1.1.0` 已默认启用工作台内直接选课/退选与预选期中签概率预测；因实测确认西交无原生原地改志愿接口，`CHANGE_VOLUNTEER_ENABLED` 仍保持硬锁禁用。剩余仅第二/三轮正选（`typeCode: "02"`）及实验课 `testCourse.do` 待后续轮次开放后补充验证。
+> **真机实测进度更新（2026-12-28 第一阶段预选全闭环完成）**：已于真实西安交通大学选课系统（`https://xkfw.xjtu.edu.cn/xsxkapp/sys/xsxkapp/*default/curriculavariable.do`，校内外含手机流量公网直连）完成**第一阶段预选全链路实测**，涵盖课程拉取、非空已选课表（`courseResult.do`）、实时单班人数（`capacity.do`）、单课可选志愿档位（`course/volunteer.do`）、直接填报志愿（`volunteer.do`）、直接退选（`deleteVolunteer.do`）及写后队列确认（`studentstatus.do`）。当前 `v1.1.1` 已默认启用工作台内直接选课/退选与预选期中签概率预测；因实测确认西交无原生原地改志愿接口，`CHANGE_VOLUNTEER_ENABLED` 仍保持硬锁禁用。剩余第二/三轮正选（`typeCode: "02"`）及实验课 `testCourse.do` 待后续轮次开放后补充验证，工作台已对未实测非预选轮次增加温和提示并暂时锁定「草稿批量差量提交」。
 
 ## 参考的现存开源仓库基线（GitHub API 实时查询记录）
 
@@ -69,7 +69,7 @@
 | `currentBatch.display*`（`displayTJKC` / `displayFANKC` / `displayFAWKC` / `displayXGXK` / `displayTYKC` / `displaySYKC`） | 轮次配置 | `state.enabledCategories` | 🟢 **`[已真机验证]`** | 实测本轮未开放分类 `display*=0` 时 `programCourse.do` 返回 `dataList: null`，`testCourse.do` 返回 `{code,logId,msg}`；已按官方开关优雅隐藏/灰显 |
 | `teachingPlace` 双「节」字与重复楼名（如 `第1节-第2节 西2东-342`、`1-2节外文楼A 外文楼A-601`） | 课程列表 | `timeText`, `location`, `StandardScheduleSlot[]` | 🟢 **`[已真机验证]`** | 2026-12-27 实测校准，`parser.js` 已完整兼容并自动清洗重复楼名前缀 |
 | `electiveBatchList[].typeCode`（`'01'`=预选, `'02'`=正选） | `student/{xh}.do` | `isPreselectBatch()` | 🟢 **`[已真机验证]`** | 实测第一轮预选确为 `typeCode: "01"`, `typeName: "预选"`；第三轮编码待补退选期确认 |
-| 西交冬春季 / 夏秋季 1~12 节精确分钟表 | `constants.js` | `SEASONS.winter / summer` | 🔴 **`[待真机验证]`** | 根据西交教务处公开作息规律整理（冬春下午 14:00 起、夏秋 14:30 起），课间 5 分钟/10 分钟与第 9~11 节晚间起止需与个人真实课表核对 |
+| 西交冬春季 / 夏秋季 1~12 节精确分钟表 | `constants.js` | `SEASONS.winter / summer` | 🟢 **`[已核对]`** | 已对照西交教务处正式冬春（10月1日–4月30日，下午 14:00 起、晚间 19:10 起）/ 夏秋（5月1日–9月30日，下午 14:30 起、晚间 19:40 起）作息表校准为每节 50 分钟、小课间 10 分钟、第 2-3 / 6-7 节大课间 20 分钟（上午 08:00–12:00，冬春下午 14:00–18:00、晚间 19:10–22:00；夏秋下午/晚间整体顺延 30 分钟） |
 
 ---
 

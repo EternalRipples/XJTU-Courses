@@ -407,7 +407,19 @@ NX.volunteerPlan = function (courses, opts = {}) {
   const missing = rows.filter(r => r.from == null || !(r.probs[r.from] >= 0));
   const eligible = rows.filter(r => r.from != null && r.probs[r.from] >= 0);
   if (!eligible.length) {
-    return { rows, missing, groups: [], current: null, best: null, changes: [], hasEstimated: false };
+    return {
+      rows,
+      missing,
+      groups: [],
+      hasSharedPool: false,
+      sharedSummary: null,
+      nonSharedCurrent: null,
+      nonSharedBest: null,
+      current: null,
+      best: null,
+      changes: [],
+      hasEstimated: false,
+    };
   }
 
   const byGroup = new Map();
@@ -429,6 +441,13 @@ NX.volunteerPlan = function (courses, opts = {}) {
 
   let currentAll = 1;
   let bestAll = 1;
+  let nonSharedCurAll = 1;
+  let nonSharedBestAll = 1;
+  let nonSharedGroupCount = 0;
+  let hasSharedPool = false;
+  let sharedCurExp = 0;
+  let sharedBestExp = 0;
+  let sharedCount = 0;
   let hasEstimated = false;
   const allChanges = [];
   const groups = [];
@@ -442,10 +461,14 @@ NX.volunteerPlan = function (courses, opts = {}) {
     if (groupRows.some(r => r.estByRank[r.from])) hasEstimated = true;
 
     if (grp.isSharedPool) {
+      hasSharedPool = true;
       const opt = optimizeSharedCategoryGroup(groupRows, Math.max(maxRank, groupRows.length));
       const bestAny = opt ? opt.anyProb : curAny;
       const bestExp = opt ? opt.expectedWins : curExp;
       bestAll *= bestAny;
+      sharedCurExp += curExp;
+      sharedBestExp += bestExp;
+      sharedCount += groupRows.length;
       const gChanges = opt ? opt.changes : [];
       for (const ch of gChanges) {
         if (ch.estByRank?.[ch.to]) hasEstimated = true;
@@ -464,6 +487,8 @@ NX.volunteerPlan = function (courses, opts = {}) {
         changes: gChanges,
       });
     } else if (groupRows.length === 1) {
+      nonSharedGroupCount++;
+      nonSharedCurAll *= curAny;
       const only = groupRows[0];
       let bestSingle = curAny;
       let bestTo = only.from;
@@ -474,6 +499,7 @@ NX.volunteerPlan = function (courses, opts = {}) {
         }
       }
       bestAll *= bestSingle;
+      nonSharedBestAll *= bestSingle;
       if (only.estByRank[bestTo]) hasEstimated = true;
       const gChanges = bestTo !== only.from ? [{ ...only, to: bestTo }] : [];
       allChanges.push(...gChanges);
@@ -487,9 +513,12 @@ NX.volunteerPlan = function (courses, opts = {}) {
         changes: gChanges,
       });
     } else {
+      nonSharedGroupCount++;
+      nonSharedCurAll *= curAny;
       const opt = optimizeCourseGroup(groupRows, Math.max(maxRank, groupRows.length));
       const bestAny = opt ? opt.anyProb : curAny;
       bestAll *= bestAny;
+      nonSharedBestAll *= bestAny;
       const gChanges = opt ? opt.changes : [];
       for (const ch of gChanges) {
         if (ch.estByRank?.[ch.to]) hasEstimated = true;
@@ -511,8 +540,12 @@ NX.volunteerPlan = function (courses, opts = {}) {
     rows,
     missing,
     groups,
-    current: currentAll,
-    best: allChanges.length ? bestAll : currentAll,
+    hasSharedPool,
+    sharedSummary: hasSharedPool ? { curExp: sharedCurExp, bestExp: sharedBestExp, count: sharedCount } : null,
+    nonSharedCurrent: nonSharedGroupCount ? nonSharedCurAll : null,
+    nonSharedBest: nonSharedGroupCount ? nonSharedBestAll : null,
+    current: nonSharedGroupCount ? nonSharedCurAll : currentAll,
+    best: nonSharedGroupCount ? (allChanges.length ? nonSharedBestAll : nonSharedCurAll) : (allChanges.length ? bestAll : currentAll),
     changes: allChanges,
     hasEstimated,
   };

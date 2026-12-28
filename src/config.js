@@ -20,11 +20,14 @@ NX.GITHUB_REPO = 'EternalRipples/XJTU-Courses';
 NX.READ_ONLY_MODE = false;
 // 高危推断接口独立硬锁（先退后选组合改志愿）：实测确认西交无原生原地改志愿接口，继续默认硬锁禁用
 NX.CHANGE_VOLUNTEER_ENABLED = false;
-// 预选交互测试版开关：正式版默认关闭（输出无后缀 v1.0.0 正式包、顶栏隐藏测试诊断按钮）；
+// 未实测非预选轮次（二/三轮正选与补退选）批量差量提交保护锁：避免正选高峰期误退热门课
+NX.REALTIME_DRAFT_PROMOTE_ENABLED = false;
+// 预选交互测试版开关：正式版默认关闭（输出无后缀正式包、顶栏隐藏测试诊断按钮）；
 // 后续如需为新轮次/新接口做真机诊断采集，改为 true 即可临时开启顶栏「导出脱敏诊断」。
 NX.DIAG_EXPORT_ENABLED = false;
 NX.READ_ONLY_MSG = '当前为只读模式，已锁定选课/退选/改志愿操作，仅用于安全预览与排课';
 NX.CHANGE_VOL_LOCK_MSG = '西交教务无原地改志愿接口，为防误退风险，请先点「退选」再按推荐志愿重新填报';
+NX.REALTIME_DRAFT_LOCK_MSG = '二/三轮正选与补退选暂未完成真机实测，为防正选高峰期误退热门课，已暂时锁定「草稿批量差量提交」；请逐门手动确认选/退课';
 
 NX.isReadOnly = function () {
   return Boolean(NX.READ_ONLY_MODE);
@@ -32,6 +35,10 @@ NX.isReadOnly = function () {
 
 NX.canChangeVolunteer = function () {
   return !NX.isReadOnly() && Boolean(NX.CHANGE_VOLUNTEER_ENABLED);
+};
+
+NX.canPromoteDraft = function () {
+  return !NX.isReadOnly() && (Boolean(NX.state?.isPreselectPhase) || Boolean(NX.REALTIME_DRAFT_PROMOTE_ENABLED));
 };
 
 NX.parseReleaseVersion = function (value) {
@@ -44,7 +51,7 @@ NX.parseReleaseVersion = function (value) {
 };
 
 const _extManifest = NX.browser?.runtime?.getManifest?.();
-NX.CUR_VER = _extManifest?.version || '1.1.0';
+NX.CUR_VER = _extManifest?.version || '1.1.1';
 const _releaseName = _extManifest?.version_name;
 const _releaseParsed = NX.parseReleaseVersion(_releaseName);
 const _manifestParsed = NX.parseReleaseVersion(NX.CUR_VER);
@@ -180,7 +187,27 @@ NX.createRateLimiter = function (opts = {}) {
   let consecutiveErrors = 0;
   let circuitOpenUntil = 0;
 
-  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const makeAbortErr = () => {
+    const err = new Error('查询已取消');
+    err.code = 'ABORTED';
+    return err;
+  };
+
+  const sleep = (ms, signal) => {
+    if (signal?.aborted) return Promise.reject(makeAbortErr());
+    if (ms <= 0) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(makeAbortErr());
+      };
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  };
 
   function resetCircuit() {
     consecutiveErrors = 0;
@@ -200,14 +227,19 @@ NX.createRateLimiter = function (opts = {}) {
   }
 
   /**
-   * 串行调度单次请求，自动满足最小间隔；仅在 idempotent=true 时执行指数退避重试
+   * 串行调度单次请求，自动满足最小间隔；仅在 idempotent=true 时执行指数退避重试；
+   * 主动取消（ABORTED / signal.aborted）立即中止且不累加连续失败次数、不触发熔断。
    */
   function schedule(fn, reqOpts = {}) {
     const idempotent = reqOpts.idempotent !== false;
     const minGap = Math.max(minIntervalMs, reqOpts.minIntervalMs || 0);
     const retries = idempotent ? maxRetries : 0;
+    const signal = reqOpts.signal || null;
+
+    if (signal?.aborted) return Promise.reject(makeAbortErr());
 
     const run = async () => {
+      if (signal?.aborted) throw makeAbortErr();
       if (Date.now() < circuitOpenUntil) {
         const waitSec = Math.ceil((circuitOpenUntil - Date.now()) / 1000);
         const err = new Error('教务接口暂时进入保护冷却（约 ' + waitSec + ' 秒后可重试），请避免频繁操作');
@@ -216,14 +248,19 @@ NX.createRateLimiter = function (opts = {}) {
       }
 
       for (let attempt = 0; attempt <= retries; attempt++) {
+        if (signal?.aborted) throw makeAbortErr();
         const sinceLast = Date.now() - lastEndAt;
-        if (sinceLast < minGap) await sleep(minGap - sinceLast);
+        if (sinceLast < minGap) await sleep(minGap - sinceLast, signal);
+        if (signal?.aborted) throw makeAbortErr();
         try {
           const result = await fn();
           lastEndAt = Date.now();
           consecutiveErrors = 0;
           return result;
         } catch (err) {
+          if (err?.code === 'ABORTED' || signal?.aborted) {
+            throw err?.code === 'ABORTED' ? err : makeAbortErr();
+          }
           lastEndAt = Date.now();
           if (err?.code === 'SESSION_EXPIRED') {
             tripCircuit(circuitCooldownMs);
@@ -231,7 +268,7 @@ NX.createRateLimiter = function (opts = {}) {
           }
           if (attempt < retries && isRetryableError(err)) {
             const backoff = baseBackoffMs * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
-            await sleep(backoff);
+            await sleep(backoff, signal);
             continue;
           }
           consecutiveErrors++;
@@ -474,6 +511,32 @@ NX.loadScoped = async function (baseKey, legacyKeys = [], opts = {}) {
 
 NX.saveScoped = function (baseKey, value, opts = {}) {
   return NX.store.set(NX.scopedKey(baseKey, opts), value);
+};
+
+// 按学号哈希隔离（跨轮次保留但多人共用浏览器互不串号，适用于 AI Key 配置与年级）
+NX.studentScopedKey = function (baseKey, opts = {}) {
+  const sc = opts.studentCode !== undefined ? opts.studentCode : (NX.state?.studentCode || '');
+  return baseKey + '__' + NX.hashScope(sc);
+};
+
+NX.loadStudentScoped = async function (baseKey, legacyKeys = [], opts = {}) {
+  const key = NX.studentScopedKey(baseKey, opts);
+  const val = await NX.store.get(key);
+  if (val !== undefined) return val;
+  for (const lk of legacyKeys || []) {
+    if (!lk || lk === key) continue;
+    const oldVal = await NX.store.get(lk);
+    if (oldVal !== undefined) {
+      await NX.store.set(key, oldVal).catch(() => {});
+      await NX.store.remove(lk).catch(() => {});
+      return oldVal;
+    }
+  }
+  return undefined;
+};
+
+NX.saveStudentScoped = function (baseKey, value, opts = {}) {
+  return NX.store.set(NX.studentScopedKey(baseKey, opts), value);
 };
 
 // 将历史遗留在教务页面 localStorage 的 UI 偏好迁移至 chrome.storage.local 并清理原键

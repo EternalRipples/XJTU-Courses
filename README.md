@@ -4,7 +4,7 @@
 
 # XJTU Courses
 
-**v1.1.0 · 西安交通大学本科生选课增强、中签概率参考与可视化排课工作台**
+**v1.1.1 · 西安交通大学本科生选课增强、中签概率参考与可视化排课工作台**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-005bac.svg)](LICENSE)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-147a4b.svg)](manifest.json)
@@ -18,10 +18,10 @@
 </div>
 
 > [!NOTE]
-> **v1.1.0 · 第一阶段预选真机实测闭环 + 深度代码审计全面加固**（`https://xkfw.xjtu.edu.cn`，校内外含流量直连）：
-> - ✅ **直接选退课 & 双端真兼容**：支持工作台内填报志愿 / 二次确认退选，修复 Firefox Promise API 兼容、切轮次保持、退课拒绝回传、翻页展开防消失与公选课共用志愿优化；
-> - ✅ **多志愿去重 & 精确 1 志中签率**：同课多志愿去重算学分、精准按「课程+冲突时段」标红，支持「主志愿 / 全部志愿」课表切换、含本人 `+1` 的精确 1 志中签率与 RFC 5545 标准 `.ics`/PNG 导出；
-> - 🔒 **纯本地隔离 & 按需单域 AI 代理**：全量数据统一存于 `storage.local` 并按学号哈希 + 轮次隔离、零自动抢课/轮询、按 `Esc` 随时无损回原页；二/三轮正选、实验课（`testCourse.do`）与 WebVPN 待后续轮次进一步复测。
+> **v1.1.1 · 面向全校稳定发版（透明预期与安全边界）**：
+> - ✅ **第一轮预选已实测闭环**：在真实 `https://xkfw.xjtu.edu.cn`（校内外含手机流量直连）完成选课/退选、公选课共用志愿队列优化、精确 1 志中签率参考及西交教务处正式冬春/夏秋 50 分钟作息表校准；**二/三轮正选、实验课（`SYKC`）与 WebVPN 待后续轮次开放后跟进验证**（非预选轮次工作台已自动展示温和提示并暂时锁定「草稿批量差量提交」以防高峰期误退热门课）；
+> - 🔒 **零自动抢课 · 纯本地运行 · 随时 `Esc` 无损回原系统**：全量草稿、暂存与 AI Key 统一存于 `storage.local` 并按学号哈希隔离（共用电脑不串号），绝无后台自动轮询或静默提交，任何时候按 `Esc` 立即无损回到西交原生选课页面；
+> - 📮 **欢迎反馈与共建**：如遇辅修、跨校区、实验课、二/三轮正选等长尾场景问题，欢迎随时提交 [GitHub Issue](https://github.com/EternalRipples/XJTU-Courses/issues/new/choose) 帮助持续完善。
 
 ## 界面预览（1280×800 · 本地模拟数据）
 
@@ -73,9 +73,11 @@
 3. **打开使用**：登录 `https://xkfw.xjtu.edu.cn`（校内外均可直连）进入选课页，点击右下角 **「XJTU Courses 选课工作台」** 启动，随时按 **`Esc`** 收起回到原系统。
 
 ### Firefox（128+）
-1. **获取扩展包**：下载对应 `.xpi` 文件或克隆本仓库。
-2. **加载扩展**：地址栏打开 `about:debugging#/runtime/this-firefox`，点击 **「临时载入附加组件…」**，选择 `manifest.json`（或 `.xpi` 文件）。
+1. **获取 Firefox 专用 `.xpi` 包**：从 [Releases](https://github.com/EternalRipples/XJTU-Courses/releases) 下载 **`xjtu-courses-v1.1.1-firefox.xpi`**（或克隆仓库后运行 `npm run pack` 生成，`.xpi` 已自动将 `manifest.json` 适配为 Firefox MV3 所需的 `background.scripts` 与 `gecko` 配置；请勿直接加载仓库根目录给 Chrome/Edge 用的原始 `manifest.json`）。
+2. **加载扩展**：地址栏打开 `about:debugging#/runtime/this-firefox`，点击 **「临时载入附加组件…」**，选择该 `.xpi` 文件。
 3. **打开使用**：登录西交选课页面，点击右下角按钮即可启动。
+
+> **本地 Ollama 用户提示**：在扩展「AI 接口域名按需授权」页输入 `http://127.0.0.1:11434` 会自动规范为合法的 `http://127.0.0.1/*` 权限；若调用时遇到 `HTTP 403`，请在启动 Ollama 前设置环境变量 `OLLAMA_ORIGINS="*"`（或 `chrome-extension://*,moz-extension://*`）并重启 Ollama。
 
 ---
 
@@ -112,18 +114,21 @@
 项目采用 **「西交教务适配层 (`adapters/xjtu/`) + 高校无关核心工作台 (`src/` + `content.js`)」** 严格解耦架构，纯原生 JS、零构建步骤，Node.js ≥ 18 即可运行全部测试与本地模拟环境：
 
 ```bash
-# 1. 运行全套自动化测试（35 项：单元测试 + 安全/解耦/权限卫生校验 + Mock HTTP 端到端测试）
+# 1. 运行全套自动化测试（54 项：单元测试 + 安全/解耦/权限卫生校验 + Mock HTTP 端到端测试）
 npm test
 
-# 2. 启动本地西交选课模拟器（离线开发与界面调试，非真实教务）
+# 2. 运行真实无头浏览器 MV3 扩展端到端烟测（CI 已自动接入）
+npm run test:browser
+
+# 3. 启动本地西交选课模拟器（离线开发与界面调试，非真实教务）
 npm run mock
 # 访问 http://127.0.0.1:8765/xsxkapp/sys/xsxkapp/*default/index.do?autolaunch=1
 # 预选轮次模拟：?round=1&autolaunch=1
 
-# 3. 拿到脱敏诊断 JSON 后，一键自动比对 adapters/xjtu/parser.js 字段差异
+# 4. 拿到脱敏诊断 JSON 后，一键自动比对 adapters/xjtu/parser.js 字段差异
 node scripts/diff-diagnostic.cjs path/to/sanitized-diagnostic.json
 
-# 4. 打包 Chrome/Edge (.zip) 与 Firefox (.xpi) 发布产物到 dist/
+# 5. 打包 Chrome/Edge (.zip) 与 Firefox (.xpi) 发布产物到 dist/
 npm run pack
 ```
 

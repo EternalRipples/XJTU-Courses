@@ -202,6 +202,30 @@ NX.readAiConfig = function () {
   };
 };
 
+NX._aiPermSeq = 0;
+NX._aiPermTimer = 0;
+NX._scheduleAiPermCheck = function (resolvedUrl, seq) {
+  if (NX._aiPermTimer) { clearTimeout(NX._aiPermTimer); NX._aiPermTimer = 0; }
+  if (!resolvedUrl) return;
+  NX._aiPermTimer = setTimeout(() => {
+    NX._aiPermTimer = 0;
+    const authBtn = NX.state?.$?.('xjtucourses-ai-auth-btn');
+    if (!authBtn || !authBtn.isConnected || !NX.sendRuntimeMessage) return;
+    NX.sendRuntimeMessage({ action: 'xjtucourses-check-ai-permission', url: resolvedUrl })
+      .then(res => {
+        if (seq !== NX._aiPermSeq || !authBtn.isConnected) return;
+        if (res?.granted) {
+          authBtn.textContent = '✓ 已授权后台跨域代理';
+          authBtn.classList.add('is-open');
+        } else {
+          authBtn.textContent = '授权该域名（支持中转站/Ollama）';
+          authBtn.classList.remove('is-open');
+        }
+      })
+      .catch(() => {});
+  }, 250);
+};
+
 NX.syncAiConfigUi = function () {
   const $ = NX.state?.$;
   if (!$) return;
@@ -231,19 +255,11 @@ NX.syncAiConfigUi = function () {
   if (authBtn) {
     const hasExtMsg = Boolean(NX.browser?.runtime?.sendMessage);
     authBtn.style.display = (hasExtMsg && resolved) ? '' : 'none';
+    NX._aiPermSeq = (NX._aiPermSeq || 0) + 1;
     if (hasExtMsg && resolved && NX.sendRuntimeMessage) {
-      NX.sendRuntimeMessage({ action: 'xjtucourses-check-ai-permission', url: resolved })
-        .then(res => {
-          if (!authBtn.isConnected) return;
-          if (res?.granted) {
-            authBtn.textContent = '✓ 已授权后台跨域代理';
-            authBtn.classList.add('is-open');
-          } else {
-            authBtn.textContent = '授权该域名（支持中转站/Ollama）';
-            authBtn.classList.remove('is-open');
-          }
-        })
-        .catch(() => {});
+      NX._scheduleAiPermCheck(resolved, NX._aiPermSeq);
+    } else {
+      NX._scheduleAiPermCheck('', NX._aiPermSeq);
     }
   }
 };
@@ -260,10 +276,12 @@ NX.openAiOriginAuth = function (rawUrl) {
 NX.saveAiConfig = function () {
   if (!NX.store || !NX.state?.$) return;
   const c = NX.readAiConfig();
-  NX.store.set('aiConfig', {
+  const payload = {
     api: c.api, apiFormat: c.apiFormat, apiUrlMode: c.apiUrlMode,
     model: c.rawModel, token: c.token, pref: c.pref,
-  });
+  };
+  if (typeof NX.saveStudentScoped === 'function') NX.saveStudentScoped('aiConfig', payload);
+  else NX.store.set('aiConfig', payload);
 };
 
 NX._activeAiRequest = null;
@@ -356,6 +374,11 @@ NX.requestAiJson = async function (opts) {
     requestId: opts.requestId,
   });
   if (!ok) {
+    if (status === 403 && NX._isLocalAiUrl(url)) {
+      throw new Error(
+        '本地 Ollama 拒绝了浏览器扩展来源请求（HTTP 403）。请在系统环境变量中设置 OLLAMA_ORIGINS="*"（或 "chrome-extension://*,moz-extension://*"）并重启 Ollama 后重试'
+      );
+    }
     let errDetail = '';
     try { const errObj = JSON.parse(rawBody); errDetail = errObj?.error?.message || errObj?.message || errObj?.detail || ''; }
     catch (e) { errDetail = rawBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); }
@@ -589,7 +612,12 @@ NX.callAI = async function () {
       applyToStage = choice === true || choice === 'ok';
     }
 
-    await NX.saveDraftByName('AI 推荐方案', chosen);
+    const draftSaved = await NX.saveDraftByName('AI 推荐方案', chosen);
+    if (!applyToStage && !draftSaved) {
+      st.className = 'nx-st';
+      st.textContent = '已取消保存草稿，当前暂存箱与现有草稿均未改动';
+      return;
+    }
     if (applyToStage) {
       state.stageCart = chosen;
       await (NX.saveScoped ? NX.saveScoped('stageCart', state.stageCart) : NX.store.set('stageCart', state.stageCart));
@@ -603,7 +631,9 @@ NX.callAI = async function () {
     const campWarn = detectCrossCampusWarnings(chosen);
     st.className = confs.length ? 'nx-st err' : 'nx-st ok';
     const aiLoadText = NX.formatCourseLoadText ? NX.formatCourseLoadText(chosen) : (chosen.length + ' 门课 · ' + chosen.reduce((s, c) => s + (Number(c.credits) || 0), 0) + ' 学分');
-    let msg = (applyToStage ? 'AI 方案已生成并写入暂存箱与草稿：共 ' : 'AI 方案已存为草稿「AI 推荐方案」（已保留原有暂存箱）：共 ') + aiLoadText;
+    let msg = (applyToStage
+      ? (draftSaved ? 'AI 方案已生成并写入暂存箱与草稿：共 ' : 'AI 方案已写入暂存箱（未覆盖现有草稿）：共 ')
+      : 'AI 方案已存为草稿「AI 推荐方案」（已保留原有暂存箱）：共 ') + aiLoadText;
     if (truncated) msg += '\nℹ 注：已载课程共 ' + orderedPool.length + ' 班，本次向 AI 发送了优先排序的前 ' + AI_PLAN_LIMIT + ' 班';
     if (confs.length) msg += '\n⚠ 检测到 ' + confs.length + ' 处时间冲突，请微调';
     if (campWarn.length) msg += '\n🚌 检测到 ' + campWarn.length + ' 处跨校区紧邻提醒';

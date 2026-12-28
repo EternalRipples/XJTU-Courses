@@ -137,10 +137,12 @@ test('MV3 background.js AI proxy enforces per-origin permissions, proxies grante
   vm.runInContext(fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8'), bgCtx);
   const bg = bgCtx.module.exports;
 
-  // 1. Plain remote http:// rejected; localhost/127.0.0.1 permitted
+  // 1. Plain remote http:// rejected; localhost/127.0.0.1 & IPv6 permitted with :port stripped (valid Match Pattern, single brackets!)
   assert.equal(bg._toOriginPattern('http://evil.example.com/v1'), null);
-  assert.equal(bg._toOriginPattern('http://127.0.0.1:11434/v1/chat/completions'), 'http://127.0.0.1:11434/*');
-  assert.equal(bg._toOriginPattern('http://localhost:11434/v1'), 'http://localhost:11434/*');
+  assert.equal(bg._toOriginPattern('http://127.0.0.1:11434/v1/chat/completions'), 'http://127.0.0.1/*');
+  assert.equal(bg._toOriginPattern('http://localhost:11434/v1'), 'http://localhost/*');
+  assert.equal(bg._toOriginPattern('https://relay.example.com:8443/v1'), 'https://relay.example.com/*');
+  assert.equal(bg._toOriginPattern('https://[2001:db8::1]:8443/v1'), 'https://[2001:db8::1]/*');
 
   // 2. Ungranted HTTPS origin returns needsPermission without issuing fetch
   const denied = await bg._dispatchMessage({ action: 'xjtucourses-ai-proxy', url: 'https://ungranted.example.com/v1/chat/completions' });
@@ -351,7 +353,7 @@ test('checkUpdate honestly reports HTTP 403 rate limits and network errors inste
   assert.equal(rNet.status, 'error');
 
   const { NX: nxOk } = loadStack({
-    fetch: async () => ({ ok: true, status: 200, json: async () => ({ tag_name: 'v1.1.0', body: '' }) }),
+    fetch: async () => ({ ok: true, status: 200, json: async () => ({ tag_name: 'v1.1.1', body: '' }) }),
   });
   const rOk = await nxOk.checkUpdate(true);
   assert.equal(rOk.status, 'up_to_date');
@@ -381,8 +383,22 @@ test('computeDraftDiff skips canDelete=false courses and scheduleRanges caches r
   assert.equal(r3[0].day, 2);
 });
 
-test('Local Ollama allows empty token without bogus Authorization header & XGXK write invalidates categoryLoadedAt cache', () => {
-  const { NX } = loadStack();
+test('Local Ollama allows empty token without bogus Authorization header & XGXK write invalidates categoryLoadedAt cache', async () => {
+  const { NX } = loadStack({
+    fetch: async url => {
+      const s = String(url);
+      if (s.includes('elective/course/volunteer.do')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: '1', dataList: [{ grade: '1', name: '第一志愿', isUse: null }] }) };
+      }
+      if (s.includes('elective/volunteer.do')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: '1', sync: true, msg: '添加选课志愿成功' }) };
+      }
+      if (s.includes('elective/deleteVolunteer.do')) {
+        return { ok: true, status: 200, text: async () => JSON.stringify({ code: '1', sync: true, msg: '删除选课志愿成功' }) };
+      }
+      return { ok: true, status: 200, text: async () => JSON.stringify({ code: '1', dataList: [] }) };
+    },
+  });
   assert.equal(NX._isLocalAiUrl('http://127.0.0.1:11434/v1'), true);
   assert.equal(NX._isLocalAiUrl('http://localhost:11434/v1'), true);
   assert.equal(NX._isLocalAiUrl('https://api.openai.com/v1'), false);
@@ -397,4 +413,25 @@ test('Local Ollama allows empty token without bogus Authorization header & XGXK 
     userPrompt: 'hi',
   });
   assert.equal('Authorization' in reqLocal.init.headers, false, 'Empty token for local Ollama must omit Authorization header');
+
+  // Verify XGXK selectCourse & dropCourse both invalidate state.categoryLoadedAt cache key!
+  NX.state.BASE = 'https://xkfw.xjtu.edu.cn';
+  NX.state.token = 'tok';
+  NX.state.studentCode = '2264110001';
+  NX.state.batchCode = 'B1';
+  NX.state.campusId = '1';
+  NX.state.isPreselectPhase = true;
+  NX._xjtu.limiter = NX.createRateLimiter({ minIntervalMs: 10, maxRetries: 0 });
+  const xgxkCourse = { id: 'XG1', courseCode: 'CORE1001', name: '通识测试课', category: 'XGXK', campusId: '1' };
+  const cacheKey = 'B1:1:XGXK';
+
+  NX.state.categoryLoadedAt[cacheKey] = Date.now();
+  const selRes = await NX.adapter.selectCourse(xgxkCourse, 1);
+  assert.equal(selRes.ok, true);
+  assert.equal(cacheKey in NX.state.categoryLoadedAt, false, 'selectCourse on XGXK must invalidate categoryLoadedAt cache');
+
+  NX.state.categoryLoadedAt[cacheKey] = Date.now();
+  const dropRes = await NX.adapter.dropCourse(xgxkCourse);
+  assert.equal(dropRes.ok, true);
+  assert.equal(cacheKey in NX.state.categoryLoadedAt, false, 'dropCourse on XGXK must invalidate categoryLoadedAt cache');
 });

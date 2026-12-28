@@ -21,7 +21,10 @@ function normalizeOriginPattern(raw) {
     if (u.protocol !== 'https:' && u.protocol !== 'http:') {
       return { error: '仅支持 https:// 或本地 http:// 地址' };
     }
-    return { origin: u.origin, pattern: u.origin + '/*' };
+    // 浏览器扩展 Match Pattern 严禁包含 :port（如 http://127.0.0.1:11434/* 会报 Invalid match pattern）；
+    // WHATWG URL 对 IPv6 的 u.hostname 已自带方括号，直接使用即可避免双层方括号
+    const pattern = `${u.protocol}//${u.hostname}/*`;
+    return { origin: u.origin, pattern };
   } catch (e) {
     return { error: '无法解析该 URL，请检查地址格式（如 https://api.deepseek.com）' };
   }

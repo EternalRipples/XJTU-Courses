@@ -46,7 +46,7 @@ test('XJTU 4-campus color badges and distance-aware adjacent cross-campus commut
   assert.equal(NX.campusStyleOf('5').name, '创新港校区');
   assert.equal(NX.campusStyleOf('4').name, '苏州校区');
 
-  // 2. Xingqing (7-8节 ends 17:50) -> iHarbor (9-10节 starts 19:10): 80 min gap < 90 min iHarbor threshold -> warned!
+  // 2. Xingqing (7-8节 ends 18:00) -> iHarbor (9-10节 starts 19:10): 70 min gap < 90 min iHarbor threshold -> warned!
   const xqLateAfternoon = NX.adapter.normalizeCourse({
     teachingClassID: 'XQ78', courseName: '信号与系统', campus: '1', campusName: '兴庆校区',
     teachingPlace: '1-16周 星期二 7-8节 中2-1200',
@@ -78,19 +78,19 @@ test('XJTU 4-campus color badges and distance-aware adjacent cross-campus commut
 
   const wIHarbor = NX.detectCrossCampusWarnings([xqLateAfternoon, ihEvening]);
   assert.equal(wIHarbor.length, 1);
-  assert.equal(wIHarbor[0].gapMin, 80);
+  assert.equal(wIHarbor[0].gapMin, 70);
   assert.equal(wIHarbor[0].requiredGapMin, 90);
   assert.equal(wIHarbor[0].isAdjacentPeriod, true);
 
-  // Urban <-> Urban (Xingqing -> Yanta) with 80 min gap >= 50 min should NOT false-alarm
+  // Urban <-> Urban (Xingqing -> Yanta) with 70 min gap >= 50 min should NOT false-alarm
   assert.equal(NX.detectCrossCampusWarnings([xqLateAfternoon, ytEvening]).length, 0);
 
-  // Urban <-> Urban adjacent (Xingqing 1-2 -> Qujiang 3-4, 30 min gap < 50 min) MUST trigger warning
+  // Urban <-> Urban adjacent (Xingqing 1-2 -> Qujiang 3-4, 20 min gap < 50 min) MUST trigger warning
   const wUrban = NX.detectCrossCampusWarnings([xqMorning, qjNext]);
   assert.equal(wUrban.length, 1);
   assert.equal(wUrban[0].campusA, '兴庆校区');
   assert.equal(wUrban[0].campusB, '曲江校区');
-  assert.equal(wUrban[0].gapMin, 30);
+  assert.equal(wUrban[0].gapMin, 20);
   assert.equal(wUrban[0].isAdjacentPeriod, true);
 
   // Non-overlapping odd vs even weeks across campuses must NOT trigger false warning
@@ -134,7 +134,7 @@ test('Local timetable export: RFC 5545 .ics calendar and PNG layout planner hand
   assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\n'));
   assert.ok(ics.includes('TZID:Asia/Shanghai\r\n'));
   assert.ok(ics.includes('DTSTART;TZID=Asia/Shanghai:20260907T080000\r\n'));
-  assert.ok(ics.includes('DTEND;TZID=Asia/Shanghai:20260907T094000\r\n'));
+  assert.ok(ics.includes('DTEND;TZID=Asia/Shanghai:20260907T095000\r\n'));
   assert.ok(ics.includes('RRULE:FREQ=WEEKLY;COUNT=16\r\n'));
   assert.ok(ics.includes('RRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=4\r\n'));
   assert.ok(ics.includes('RRULE:FREQ=WEEKLY;COUNT=3\r\n'));
@@ -168,16 +168,23 @@ test('Graceful degradation isolates unexpected API schemas and component render 
   assert.deepEqual(Array.from(rows2), []);
   assert.ok(NX.state.degradedModules['cat:TJKC']);
 
-  // 3. safeRender isolates UI render exception into a calm fallback card with diagnostic export button
+  // 3. safeRender isolates UI render exception into a calm fallback card; hides empty diagnostic button in release mode
   const fakeEl = { innerHTML: '' };
   const ret = NX.safeRender('timetable', fakeEl, () => {
     throw new Error('simulated crash with token=secret123456789');
   }, { title: '周课表预览' });
   assert.equal(ret, null);
   assert.match(fakeEl.innerHTML, /已隔离降级/);
-  assert.match(fakeEl.innerHTML, /data-nx-open-diag="1"/);
+  assert.doesNotMatch(fakeEl.innerHTML, /data-nx-open-diag="1"/, 'Release mode with DIAG_EXPORT_ENABLED=false must hide empty diagnostic export button');
   assert.match(fakeEl.innerHTML, /data-nx-collapse="1"/);
   assert.doesNotMatch(fakeEl.innerHTML, /secret123456789/);
+
+  // When DIAG_EXPORT_ENABLED is enabled, diagnostic export button appears on degraded card
+  NX.DIAG_EXPORT_ENABLED = true;
+  const fakeDiagEl = { innerHTML: '' };
+  NX.safeRender('timetable', fakeDiagEl, () => { throw new Error('boom'); }, { title: '周课表预览' });
+  assert.match(fakeDiagEl.innerHTML, /data-nx-open-diag="1"/);
+  NX.DIAG_EXPORT_ENABLED = false;
 });
 
 test('Diagnostic JSON auto-diff script accurately reports matched, missing, unknown, and type-mismatched fields', () => {
@@ -371,7 +378,7 @@ test('Parser cleanly handles real XJTU double-section format like "第1节-第2�
   assert.equal(ranges[0].day, 2);
   assert.equal(ranges[0].beginSec, 1);
   assert.equal(ranges[0].endSec, 2);
-  assert.equal(ranges[0].end, 580);
+  assert.equal(ranges[0].end, 590);
   assert.equal(ranges[0].location, '西2东-342');
   assert.equal(ranges[1].day, 4);
   assert.equal(ranges[1].beginSec, 5);

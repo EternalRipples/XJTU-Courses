@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "XJTU Courses",
   "short_name": "XJTU Courses",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "XJTU Courses — 西安交通大学本科生选课增强、中签概率预测与可视化排课工作台。",
   "permissions": [
     "activeTab",

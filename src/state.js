@@ -384,7 +384,7 @@ NX.detectCrossCampusWarnings = function (courses, opts = {}) {
       const gap = later.begin - earlier.end;
       const isAdjacentPeriod = earlier.endSec != null && later.beginSec != null && (later.beginSec - earlier.endSec) <= 1;
       if (gap >= 0 && gap < rule.minGapMin) {
-        const key = a.day + '|' + earlier.course.id + '|' + later.course.id + '|' + gap;
+        const key = a.day + '|' + earlier.course.id + '|' + earlier.begin + '|' + later.course.id + '|' + later.begin;
         if (!seen.has(key)) {
           seen.add(key);
           warnings.push({
@@ -394,6 +394,10 @@ NX.detectCrossCampusWarnings = function (courses, opts = {}) {
             b: later.course.name,
             idA: earlier.course.id,
             idB: later.course.id,
+            beginA: earlier.begin,
+            endA: earlier.end,
+            beginB: later.begin,
+            endB: later.end,
             slotA: earlier.slot || (NX.formatClock(earlier.begin) + '-' + NX.formatClock(earlier.end)),
             slotB: later.slot || (NX.formatClock(later.begin) + '-' + NX.formatClock(later.end)),
             campusA: earlier.campusName,
@@ -411,6 +415,23 @@ NX.detectCrossCampusWarnings = function (courses, opts = {}) {
   }
   warnings.sort((x, y) => (x.dayNum - y.dayNum) || (x.gapMin - y.gapMin));
   return warnings;
+};
+
+// 精准判定某一课表色块是否命中同日跨校区紧邻预警（按课程 ID + 星期 + 具体时段匹配，避免非紧邻日误标黄框）
+NX.isBlockCrossCampusWarn = function (courseObj, blk, campWarns) {
+  if (!courseObj || courseObj.manual || !blk || !Array.isArray(campWarns) || !campWarns.length) return false;
+  return campWarns.some(w => {
+    if (w.dayNum != null && w.dayNum !== blk.day) return false;
+    if (w.idA === courseObj.id) {
+      if (w.beginA != null && w.endA != null) return blk.begin === w.beginA && blk.end === w.endA;
+      return true;
+    }
+    if (w.idB === courseObj.id) {
+      if (w.beginB != null && w.endB != null) return blk.begin === w.beginB && blk.end === w.endB;
+      return true;
+    }
+    return false;
+  });
 };
 
 // ─── Preview Source & Fast Slot Index ─────────────────────────
@@ -682,11 +703,20 @@ NX.deleteDraft = async function (idx) {
   if (idx < 0 || idx >= drafts.length) return;
   const removed = drafts.splice(idx, 1)[0];
   await NX.saveScoped('drafts', drafts);
-  if (NX.state.previewMode === 'draft' && NX.state.previewDraftIdx === idx) {
-    NX.state.previewMode = 'selected';
+  if (NX.state.previewDraftIdx === idx) {
     NX.state.previewDraftIdx = -1;
-    NX.invalidatePreview();
-    NX.renderPreviewTT?.(NX.getPreviewCourses(), '当前已选');
+    if (NX.state.previewMode === 'draft') {
+      NX.state.previewMode = 'selected';
+      NX.invalidatePreview();
+      NX.renderPreviewTT?.(NX.getPreviewCourses(), '当前已选');
+    }
+  } else if (idx < NX.state.previewDraftIdx) {
+    NX.state.previewDraftIdx -= 1;
+  }
+  if (NX.state.expandedDraft === idx) {
+    NX.state.expandedDraft = -1;
+  } else if (idx < NX.state.expandedDraft) {
+    NX.state.expandedDraft -= 1;
   }
   NX.renderDrafts?.();
   NX.updateStudioStats?.();
@@ -820,6 +850,10 @@ NX.promoteDraft = async function (idx) {
   if (NX.isReadOnly()) {
     NX.showXkResult({ ok: false, msg: NX.READ_ONLY_MSG });
     return { ok: false, blocked: true, code: 'READ_ONLY', msg: NX.READ_ONLY_MSG };
+  }
+  if (!NX.canPromoteDraft()) {
+    NX.showXkResult({ ok: false, msg: NX.REALTIME_DRAFT_LOCK_MSG });
+    return { ok: false, blocked: true, code: 'REALTIME_DRAFT_LOCKED', msg: NX.REALTIME_DRAFT_LOCK_MSG };
   }
   const adapter = NX.getAdapter();
   const draft = (NX.state.savedDrafts || [])[idx];

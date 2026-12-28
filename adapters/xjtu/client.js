@@ -66,6 +66,11 @@ NX._xjtu.requestJson = function (pathOrUrl, opts = {}) {
     err.blocked = true;
     return Promise.reject(err);
   }
+  if (signal?.aborted) {
+    const err = new Error('查询已取消');
+    err.code = 'ABORTED';
+    return Promise.reject(err);
+  }
 
   return NX._xjtu.limiter.schedule(async () => {
     // 二次复核（防并发调度期间模式切换）
@@ -159,7 +164,7 @@ NX._xjtu.requestJson = function (pathOrUrl, opts = {}) {
       clearTimeout(timer);
       if (signal) signal.removeEventListener('abort', onParentAbort);
     }
-  }, { idempotent, minIntervalMs });
+  }, { idempotent, minIntervalMs, signal });
 };
 
 // ─── Read Endpoints ───────────────────────────────────────────
@@ -291,8 +296,14 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
   const isMajor = String(opts.isMajor || state.isMajor || '1');
   const pageSize = 50;
   const maxPages = Math.max(1, Math.min(40, opts.maxPages || (keyword ? 10 : 25)));
+  const pageIntervalMs = Math.max(400, Number(opts.minIntervalMs) || 400);
   const shortEp = meta.endpoint.replace(/^\/xsxkapp\/sys\/xsxkapp\//, '');
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
+  const rawCountOf = resp => {
+    if (Array.isArray(resp)) return resp.length;
+    const rawList = resp?.dataList || resp?.data?.list || resp?.data?.dataList || resp?.rows || resp?.datas;
+    return Array.isArray(rawList) ? rawList.length : 0;
+  };
 
   const queryPage = async pageNum => {
     const querySetting = JSON.stringify({
@@ -313,7 +324,7 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
     return NX._xjtu.requestJson(meta.endpoint, {
       method: 'POST',
       idempotent: true,
-      minIntervalMs: 400,
+      minIntervalMs: pageIntervalMs,
       form: { querySetting },
       signal: opts.signal,
       diagKey: (pageNum === 0 && !keyword) ? (shortEp + '#' + cat) : '',
@@ -323,10 +334,12 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
 
   const first = await queryPage(0);
   const all = NX._xjtu.parseCatalogResponse(first, cat);
-  const totalCount = parseInt(first?.totalCount ?? first?.data?.totalCount ?? all.length, 10) || all.length;
+  let rawLoadedCount = rawCountOf(first);
+  const totalCount = parseInt(first?.totalCount ?? first?.data?.totalCount ?? rawLoadedCount, 10) || rawLoadedCount || all.length;
   const rawPages = Math.max(1, Math.ceil(totalCount / pageSize));
   const totalPages = Math.min(maxPages, rawPages);
   const seen = new Set(all.map(c => c.id));
+  let hitEmptyEarly = false;
   if (onProgress) onProgress({ loadedPages: 1, totalPages, loadedCount: all.length, totalCount });
 
   for (let page = 1; page < totalPages; page++) {
@@ -336,8 +349,13 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
       throw abortErr;
     }
     const resp = await queryPage(page);
+    const pageRawCount = rawCountOf(resp);
     const rows = NX._xjtu.parseCatalogResponse(resp, cat);
-    if (!rows.length) break;
+    if (!rows.length && pageRawCount === 0) {
+      hitEmptyEarly = true;
+      break;
+    }
+    rawLoadedCount += pageRawCount;
     for (const r of rows) {
       if (!seen.has(r.id)) { seen.add(r.id); all.push(r); }
     }
@@ -347,10 +365,12 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
   if (!keyword && state) {
     state.categoryMeta = state.categoryMeta || {};
     const metaKey = state.batchCode + ':' + campusId + ':' + cat;
+    const truncated = rawPages > maxPages && !hitEmptyEarly && (rawLoadedCount < totalCount || rawLoadedCount >= maxPages * pageSize);
     state.categoryMeta[metaKey] = {
       totalCount,
+      rawLoadedCount,
       loadedCount: all.length,
-      truncated: totalCount > all.length && rawPages > maxPages,
+      truncated,
       maxPages,
       pageSize,
     };

@@ -139,7 +139,7 @@ NX.buildTimetableIcs = function (coursesInput, opts = {}) {
     'PRODID:-//XJTU Courses//Timetable Export//CN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    'X-WR-CALNAME:' + _icsEscape(calName),
+    _foldIcsLine('X-WR-CALNAME:' + _icsEscape(calName)),
     'X-WR-TIMEZONE:Asia/Shanghai',
     'BEGIN:VTIMEZONE',
     'TZID:Asia/Shanghai',
@@ -185,7 +185,7 @@ NX.buildTimetableIcs = function (coursesInput, opts = {}) {
         const uid = `nx-${uidBase}-${r.day}-${r.begin}-${seg.startWeek}-${eventIdx}@xjtu-courses.local`;
 
         lines.push('BEGIN:VEVENT');
-        lines.push('UID:' + uid);
+        lines.push(_foldIcsLine('UID:' + uid));
         lines.push('DTSTAMP:' + dtStamp);
         lines.push('DTSTART;TZID=Asia/Shanghai:' + dtStart);
         lines.push('DTEND;TZID=Asia/Shanghai:' + dtEnd);
@@ -234,8 +234,6 @@ NX.planTimetableExportLayout = function (coursesInput, opts = {}) {
     if (cf.begin != null && cf.end != null) return range.begin < cf.end && cf.begin < range.end;
     return true;
   });
-  const warnCourseIds = new Set();
-  for (const w of campWarns) { if (w.idA) warnCourseIds.add(w.idA); if (w.idB) warnCourseIds.add(w.idB); }
 
   const allItems = courses.concat(manualEvents);
   const rawBlocks = [];
@@ -264,13 +262,13 @@ NX.planTimetableExportLayout = function (coursesInput, opts = {}) {
         campusName: r.campusName || campName || '',
         campusStyle: campStyle,
         isConflict: isSlotConflicting(c, r),
-        isCampusWarn: !c.manual && warnCourseIds.has(c.id),
+        isCampusWarn: NX.isBlockCrossCampusWarn ? NX.isBlockCrossCampusWarn(c, r, campWarns) : false,
       });
     }
   }
 
   let minStart = 480;
-  let maxEnd = season === 'summer' ? 1340 : 1310;
+  let maxEnd = season === 'summer' ? 1350 : 1320;
   for (const b of rawBlocks) {
     if (b.begin < minStart) minStart = Math.floor(b.begin / 30) * 30;
     if (b.end > maxEnd) maxEnd = Math.ceil(b.end / 30) * 30;

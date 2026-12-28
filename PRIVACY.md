@@ -19,7 +19,7 @@
 ## 3. 本地存储用途与账号/学期隔离
 
 扩展全部持久化数据统一保存于浏览器扩展隔离存储（`chrome.storage.local` / `browser.storage.local`），**不向教务网站域名的 `window.localStorage` 写入偏好**：
-- 您手动创建的暂存箱课程、多份本地排课草稿、关注清单、收藏与自定义时间占用，均按 **「学号单向哈希（非明文学号）+ 选课轮次」** 隔离存储，避免换学期或多人共用电脑时发生数据串扰；
+- 您手动创建的暂存箱课程、多份本地排课草稿、关注清单、收藏与自定义时间占用，均按 **「学号哈希隔离（仅作本地命名空间区分，不以明文学号作为键名）+ 选课轮次」** 存储；您填写的 AI 配置（含 API Key）与本科年级亦按 **「学号哈希隔离」** 独立保存，避免换学期或多人共用电脑时发生数据与密钥串扰；
 - 主题模式（浅色/深色）、列表视图模式（按课程分组/平铺）、冬夏作息、学期首日与分栏宽度等界面偏好；
 - 课表导出（PNG / `.ics`）均完全在浏览器本地生成并直接下载到您的设备，不经由任何外部服务器。
 
@@ -28,7 +28,7 @@
 ## 4. 可选功能：AI 排课助手、单域名按需授权与 API Key 边界
 
 - AI 搜索推荐与 AI 智能排课为**完全可选、纯人工点击触发**的功能；如果您不使用 AI 功能，扩展不会向任何外部 AI 接口发起请求。
-- 您填写的 **API Base URL、模型名称与 API Key** 仅保存在您本机浏览器的 `storage.local` 中。
+- 您填写的 **API Base URL、模型名称与 API Key** 仅按学号哈希隔离保存在您本机浏览器的 `storage.local` 中（多人共用电脑不会互相可见）。
 - 支持浏览器 CORS 的官方接口无需额外授权即可直连；如果您使用国内中转站、Azure OpenAI、自建 OneAPI/vLLM 或本地 Ollama（`http://127.0.0.1`），可在扩展内置的「AI 接口域名按需授权」页面（`options.html`）点击授权**仅该单个域名**，扩展后台脚本（`background.js`）仅在获得您显式授权后，为您的手动 AI 点击代理发送请求并随时支持一键撤销授权。
 
 ## 5. 早期诊断导出开关说明
@@ -54,5 +54,5 @@
 
 - **Unofficial Open-Source Student Tool**: *XJTU Courses* is an independent MIT-licensed open-source browser extension for Xi'an Jiaotong University students and is not affiliated with the university.
 - **Local Execution & Zero Telemetry**: There is no developer-hosted backend, analytics, or tracking. The extension performs only an anonymous, credential-free GET request to `https://api.github.com/repos/EternalRipples/XJTU-Courses/releases/latest` (at most once per 30 minutes or on manual click) to check for extension updates.
-- **No Credential or PII Collection**: It never collects, stores externally, or transmits NetID passwords, cookies, student IDs, real names, phone numbers, emails, or government IDs. All user drafts and preferences are stored strictly in extension `storage.local` (scoped by a one-way non-reversible hash + batch ID, never written to host-page `localStorage`) so uninstalling the extension removes all local data cleanly.
+- **No Credential or PII Collection**: It never collects, stores externally, or transmits NetID passwords, cookies, student IDs, real names, phone numbers, emails, or government IDs. All user drafts, AI configs (including API keys), grades, and preferences are stored strictly in extension `storage.local` (scoped by a hashed student namespace for local key isolation rather than plaintext student IDs, plus batch ID for course plans — never written to host-page `localStorage`) so uninstalling the extension removes all local data cleanly.
 - **Optional AI Assistant & Per-Origin Opt-In**: Any user-supplied API Key and endpoint URL are stored solely in `storage.local` and sent only upon explicit manual button clicks. `optional_host_permissions` are never requested at install time; they are requested strictly per-origin via `permissions.request()` in `options.html` only if a user chooses to authorize a custom non-CORS AI relay or local Ollama endpoint for `background.js` proxying, and can be revoked at any time.

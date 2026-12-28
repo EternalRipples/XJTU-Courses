@@ -15,7 +15,9 @@ function _toOriginPattern(rawUrl) {
     const u = new URL(String(rawUrl || '').trim());
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
     if (u.protocol === 'http:' && u.hostname !== '127.0.0.1' && u.hostname !== 'localhost') return null;
-    return u.origin + '/*';
+    // Chrome/Edge/Firefox Match Patterns 严禁携带 :port，统一按 protocol://hostname/* 规范化
+    // 注：WHATWG URL 对 IPv6 的 u.hostname 已自带方括号（如 "[2001:db8::1]"），直接使用即可，切勿二次包裹
+    return `${u.protocol}//${u.hostname}/*`;
   } catch (e) {
     return null;
   }

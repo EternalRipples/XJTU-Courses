@@ -106,6 +106,7 @@ const HTML = `
         <button type="button" class="nx-stat-pill" id="nx-stat-stage">暂存 0 门 · 草稿 0 份</button>
         <button type="button" class="nx-stat-pill" id="nx-stat-pinned">关注余量 0 门</button>
       </div>
+      <div id="nx-unverified-notice" class="nx-round-notice" style="display:none" role="note"></div>
     </div>
 
     <div class="nx-main" id="nx-two-col">
@@ -446,6 +447,23 @@ NX.syncHeaderControls = function () {
       }
     });
   }
+  NX.syncRoundNotice();
+};
+
+NX.syncRoundNotice = function () {
+  const noticeEl = $('nx-unverified-notice');
+  if (!noticeEl) return;
+  const activeCat = String(state.activeCategory || '').toUpperCase();
+  if (state._launchedOnce && !state.isPreselectPhase) {
+    noticeEl.textContent = 'ℹ 当前为非预选轮次（二/三轮正选与补退选待实测）：已暂时锁定「草稿批量差量提交」以防误退热门课，单门选退课仍可手动操作，异常可按 Esc 回原页';
+    noticeEl.style.display = 'inline-flex';
+  } else if (activeCat === 'SYKC') {
+    noticeEl.textContent = 'ℹ 实验课（SYKC）待开放期真机复测，如遇显示异常仅隔离本分类不影响选课，欢迎按 Esc 返回原页或提 Issue 反馈';
+    noticeEl.style.display = 'inline-flex';
+  } else {
+    noticeEl.style.display = 'none';
+    noticeEl.textContent = '';
+  }
 };
 
 // 串行礼貌按需加载分类（支持 AbortController 取消旧切换队列与分页进度提示）
@@ -493,31 +511,51 @@ NX.ensureCategoryLoaded = async function (catCode, force = false, opts = {}) {
   if (!opts.background) updateProgress(null);
 
   try {
-    let req;
-    if (!force && state._catInflight[cacheKey]) {
-      req = state._catInflight[cacheKey];
-    } else {
-      req = adapter.fetchCategory(cat, {
+    const startFetch = () => {
+      const p = adapter.fetchCategory(cat, {
         campusId: state.campusId,
         signal,
+        minIntervalMs: opts.minIntervalMs,
         onProgress: updateProgress,
       });
-      state._catInflight[cacheKey] = req;
-      req.finally(() => {
-        if (state._catInflight[cacheKey] === req) delete state._catInflight[cacheKey];
-      });
-    }
-    const rows = signal
-      ? await new Promise((resolve, reject) => {
+      p._signal = signal || null;
+      state._catInflight[cacheKey] = p;
+      const clearEntry = () => {
+        if (state._catInflight[cacheKey] === p) delete state._catInflight[cacheKey];
+      };
+      p.then(clearEntry, clearEntry);
+      if (signal) {
+        if (signal.aborted) clearEntry();
+        else signal.addEventListener('abort', clearEntry, { once: true });
+      }
+      return p;
+    };
+
+    const existing = !force ? state._catInflight[cacheKey] : null;
+    let req = (existing && !existing._signal?.aborted) ? existing : startFetch();
+    const awaitWithSignal = p => (signal
+      ? new Promise((resolve, reject) => {
           if (signal.aborted) { const e = new Error('查询已取消'); e.code = 'ABORTED'; reject(e); return; }
           const onAb = () => { const e = new Error('查询已取消'); e.code = 'ABORTED'; reject(e); };
           signal.addEventListener('abort', onAb, { once: true });
-          req.then(
+          p.then(
             v => { signal.removeEventListener('abort', onAb); resolve(v); },
             e => { signal.removeEventListener('abort', onAb); reject(e); },
           );
         })
-      : await req;
+      : p);
+
+    let rows;
+    try {
+      rows = await awaitWithSignal(req);
+    } catch (firstErr) {
+      if (firstErr?.code === 'ABORTED' && !signal?.aborted && req === existing) {
+        req = startFetch();
+        rows = await awaitWithSignal(req);
+      } else {
+        throw firstErr;
+      }
+    }
     if (signal?.aborted) return;
     state.categoryCache[cacheKey] = rows;
     state.categoryLoadedAt[cacheKey] = Date.now();
@@ -624,12 +662,12 @@ NX.launch = async function launch(overrideOpts = {}) {
     const isCurrent = NX.batchGuard();
 
     const [savedGrade, savedManual, savedStage, savedDrafts, savedPinned, savedAi, savedSeason, savedTermStart, savedViewMode] = await Promise.all([
-      store.get('grade'),
+      NX.loadStudentScoped('grade', ['grade']),
       NX.loadScoped('manualEvents', ['manualEvents']),
       NX.loadScoped('stageCart', ['stageCart']),
       NX.loadScoped('drafts', ['drafts']),
       NX.loadScoped('pinnedCourses', ['pinnedCourses']),
-      store.get('aiConfig'),
+      NX.loadStudentScoped('aiConfig', ['aiConfig']),
       store.get('season'),
       NX.migrateLocalPref('termStart', 'xjtu-courses:termStart', ''),
       NX.migrateLocalPref('viewMode', 'xjtu-courses:viewMode', 'grouped'),
@@ -638,7 +676,7 @@ NX.launch = async function launch(overrideOpts = {}) {
     ]);
     if (!isCurrent()) return;
 
-    if (savedGrade) state.GRADE = savedGrade;
+    state.GRADE = savedGrade || sess.grade || 0;
     state.manualEvents = Array.isArray(savedManual) ? savedManual : [];
     state.stageCart = Array.isArray(savedStage) ? savedStage : [];
     state.savedDrafts = Array.isArray(savedDrafts) ? savedDrafts : [];
@@ -652,14 +690,12 @@ NX.launch = async function launch(overrideOpts = {}) {
     const gradeBtn = $('xjtucourses-grade');
     if (gradeBtn) gradeBtn.textContent = state.GRADE ? ['', '大一', '大二', '大三', '大四', '大五'][state.GRADE] : '年级';
 
-    if (savedAi) {
-      if (savedAi.apiFormat && $('xjtucourses-ai-format')) $('xjtucourses-ai-format').value = NX.normAiFormat(savedAi.apiFormat);
-      if (savedAi.apiUrlMode && $('xjtucourses-ai-url-mode')) $('xjtucourses-ai-url-mode').value = NX.normAiUrlMode(savedAi.apiUrlMode);
-      if (savedAi.api && $('xjtucourses-api')) $('xjtucourses-api').value = savedAi.api;
-      if (savedAi.model && $('xjtucourses-model')) $('xjtucourses-model').value = savedAi.model;
-      if (savedAi.token && $('xjtucourses-token')) $('xjtucourses-token').value = savedAi.token;
-      if (savedAi.pref && $('xjtucourses-pref')) $('xjtucourses-pref').value = savedAi.pref;
-    }
+    if ($('xjtucourses-ai-format')) $('xjtucourses-ai-format').value = savedAi?.apiFormat ? NX.normAiFormat(savedAi.apiFormat) : 'chat_completions';
+    if ($('xjtucourses-ai-url-mode')) $('xjtucourses-ai-url-mode').value = savedAi?.apiUrlMode ? NX.normAiUrlMode(savedAi.apiUrlMode) : 'auto';
+    if ($('xjtucourses-api')) $('xjtucourses-api').value = savedAi?.api || '';
+    if ($('xjtucourses-model')) $('xjtucourses-model').value = savedAi?.model || '';
+    if ($('xjtucourses-token')) $('xjtucourses-token').value = savedAi?.token || '';
+    if ($('xjtucourses-pref')) $('xjtucourses-pref').value = savedAi?.pref || '';
     NX.syncAiConfigUi();
 
     state.allCourses = [];
@@ -732,12 +768,13 @@ NX.launch = async function launch(overrideOpts = {}) {
             const cacheEl = $('xjtucourses-cache-info');
             if (cacheEl) cacheEl.textContent = [state.studentName || state.studentCode, NX.campusNameOf(state.campusId), '正在同步' + NX.categoryMetaOf(cat).label + '已选…'].filter(Boolean).join(' · ');
             let req = state._catInflight[ck];
-            if (!req) {
-              req = adapter.fetchCategory(cat, { campusId: state.campusId });
+            if (!req || req._signal?.aborted) {
+              req = adapter.fetchCategory(cat, { campusId: state.campusId, minIntervalMs: 650 });
               state._catInflight[ck] = req;
-              req.finally(() => {
+              const clearBg = () => {
                 if (state._catInflight[ck] === req) delete state._catInflight[ck];
-              });
+              };
+              req.then(clearBg, clearBg);
             }
             const rows = await req.catch(() => null);
             if (!isCurrent() || !Array.isArray(rows)) continue;
@@ -845,35 +882,42 @@ $('xjtucourses-refresh').onclick = async () => {
 
 $('xjtucourses-batch').onchange = async function () {
   const code = this.value;
-  if (!code || code === state.batchCode) return;
+  if (!code || code === state.batchCode || state._switchingBatch) return;
   const hit = state.batches.find(b => b.code === code);
-  state.enabledCategories = hit?.enabledCategories || null;
-  state._userSelectedBatchCode = code;
-  NX.setBatchContext(code, hit?.typeCode || '', hit?.name || code);
-  const res = await adapter.enterBatch(code, hit?.typeCode || '').catch(() => ({ ok: false }));
-  if (res?.campusId) {
-    state.campusId = res.campusId;
-    state._userSelectedCampusId = res.campusId;
+  state._switchingBatch = true;
+  try {
+    state.enabledCategories = hit?.enabledCategories || null;
+    state._userSelectedBatchCode = code;
+    NX.setBatchContext(code, hit?.typeCode || '', hit?.name || code);
+    state.categoryCache = {};
+    state.categoryMeta = {};
+    state.categoryLoadedAt = {};
+    state._catInflight = {};
+    state.courseVolunteerCache = {};
+    state.capacityMap = {};
+    state.degradedModules = {};
+    state.selectedCourses = [];
+    state.allCourses = [];
+    state.previewMode = 'selected';
+    state.previewDraftIdx = -1;
+    state.expandedDraft = -1;
+    NX.resetFilterControls?.();
+    NX.syncRoundNotice?.();
+    const res = await adapter.enterBatch(code, hit?.typeCode || '').catch(() => ({ ok: false }));
+    if (res?.campusId) {
+      state.campusId = res.campusId;
+      state._userSelectedCampusId = res.campusId;
+    }
+    await NX.launch({
+      batchCode: code,
+      batchType: hit?.typeCode || '',
+      batchName: hit?.name || code,
+      campusId: res?.campusId || state.campusId,
+      fromBatchSwitch: true,
+    });
+  } finally {
+    state._switchingBatch = false;
   }
-  state.categoryCache = {};
-  state.categoryMeta = {};
-  state.categoryLoadedAt = {};
-  state._catInflight = {};
-  state.courseVolunteerCache = {};
-  state.capacityMap = {};
-  state.degradedModules = {};
-  state.selectedCourses = [];
-  state.allCourses = [];
-  state.previewMode = 'selected';
-  state.previewDraftIdx = -1;
-  state.expandedDraft = -1;
-  await NX.launch({
-    batchCode: code,
-    batchType: hit?.typeCode || '',
-    batchName: hit?.name || code,
-    campusId: res?.campusId || state.campusId,
-    fromBatchSwitch: true,
-  });
 };
 
 $('xjtucourses-campus').onchange = async function () {
@@ -881,16 +925,22 @@ $('xjtucourses-campus').onchange = async function () {
   if (!c || c === state.campusId) return;
   state.campusId = c;
   state._userSelectedCampusId = c;
-  // 顶栏切校区同步联动筛选面板校区，避免不同校区课程混在一起造成语义混淆
-  const filterCampusSel = $('nx-filter-campus');
-  if (filterCampusSel) filterCampusSel.value = c;
   const chip = shadow.querySelector('.nx-chip.on')?.dataset.f || '';
+  const isCrossCampusView = chip === 'selected' || chip === 'favorites' || chip === 'pinned';
+  // 仅在浏览普通课程目录时同步联动左侧校区筛选，切勿在「已选 / 收藏 / 关注」标签误藏其他校区已选课
+  const filterCampusSel = $('nx-filter-campus');
+  if (filterCampusSel && !isCrossCampusView) {
+    filterCampusSel.value = c;
+    state._autoCampusFilter = true;
+  }
   await NX.ensureCategoryLoaded(chip, false);
   if (state.campusId !== c) return;
   NX.syncHeaderControls();
-  if (filterCampusSel) {
+  if (filterCampusSel && !isCrossCampusView) {
     filterCampusSel.value = c;
-    filterCampusSel.dispatchEvent(new Event('change'));
+    state._autoCampusFilter = true;
+    NX.syncFilterBadge?.();
+    NX.filterCourses();
     return;
   }
   NX.filterCourses();
@@ -905,7 +955,7 @@ $('xjtucourses-grade').onclick = async () => {
   });
   if (g) {
     state.GRADE = Math.max(1, Math.min(5, parseInt(g, 10) || 2));
-    await store.set('grade', state.GRADE);
+    await NX.saveStudentScoped('grade', state.GRADE);
     $('xjtucourses-grade').textContent = ['', '大一', '大二', '大三', '大四', '大五'][state.GRADE];
   }
 };
@@ -941,10 +991,18 @@ shadow.querySelectorAll('.nx-chip').forEach(chip => {
     shadow.querySelectorAll('.nx-chip').forEach(c => c.classList.remove('on'));
     chip.classList.add('on');
     state.activeCategory = chip.dataset.f;
+    NX.syncRoundNotice?.();
     try { await NX.ensureCategoryLoaded(chip.dataset.f, false); }
     catch (e) { NX.showXkResult({ ok: false, msg: e.message || '加载分类失败' }); }
     // 若加载期间用户又切走了分类，直接丢弃旧任务后续渲染，防止回写抢占当前列表
     if (state.activeCategory !== chip.dataset.f) return;
+    // 若进入「已选 / 收藏 / 关注」标签且左侧校区筛选是由顶栏切校区自动带入的，自动清空以免误藏其他校区已选课
+    const isCrossCampusView = chip.dataset.f === 'selected' || chip.dataset.f === 'favorites' || chip.dataset.f === 'pinned';
+    if (isCrossCampusView && state._autoCampusFilter && $('nx-filter-campus')?.value) {
+      $('nx-filter-campus').value = '';
+      state._autoCampusFilter = false;
+      NX.syncFilterBadge?.();
+    }
     // 切换分类后若当前通识板块筛选在目标分类下没有任何课程，自动清空该板块筛选，避免误显空白列表
     const secSel = $('nx-filter-section');
     if (secSel && secSel.value && chip.dataset.f !== 'ALL' && chip.dataset.f !== 'selected' && chip.dataset.f !== 'favorites' && chip.dataset.f !== 'pinned') {
@@ -988,6 +1046,7 @@ $('xjtucourses-search-clear').onclick = () => { searchEl.value = ''; NX.updateSe
   ft.onclick = () => { fb.style.display = fb.style.display === 'none' ? 'block' : 'none'; syncBadge(); };
   ['nx-filter-weekdays', 'nx-filter-campus', 'nx-filter-section', 'nx-filter-conflict', 'nx-filter-credits', 'nx-filter-period', 'nx-filter-avail', 'nx-sort-by'].forEach(id => {
     $(id).onchange = () => {
+      if (id === 'nx-filter-campus') state._autoCampusFilter = false;
       if (id === 'nx-sort-by' && typeof NX.syncViewModeForSort === 'function') {
         const sw = NX.syncViewModeForSort($(id)?.value);
         if (sw.changed && sw.mode === 'flat') {
@@ -998,10 +1057,26 @@ $('xjtucourses-search-clear').onclick = () => { searchEl.value = ''; NX.updateSe
       NX.filterCourses();
     };
   });
+  NX.syncFilterBadge = syncBadge;
   $('nx-filter-remark').oninput = NX.debounce(() => { syncBadge(); NX.filterCourses(); }, 120);
   $('nx-filter-day-clear').onclick = () => {
     $('nx-filter-weekdays').querySelectorAll('input:checked').forEach(i => { i.checked = false; });
     syncBadge(); NX.filterCourses();
+  };
+  NX.resetFilterControls = () => {
+    if ($('xjtucourses-search')) $('xjtucourses-search').value = '';
+    NX.updateSearchClear();
+    NX.suggestHide?.();
+    ['nx-filter-campus', 'nx-filter-section', 'nx-filter-conflict', 'nx-filter-credits', 'nx-filter-period', 'nx-filter-avail', 'nx-sort-by', 'nx-filter-remark'].forEach(id => {
+      if ($(id)) $(id).value = '';
+    });
+    if ($('nx-filter-day-mode')) $('nx-filter-day-mode').value = 'include';
+    $('nx-filter-weekdays')?.querySelectorAll('input:checked').forEach(i => { i.checked = false; });
+    state._autoFlatFromSort = false;
+    state._autoCampusFilter = false;
+    state.expandedCourses = new Set();
+    state.groupFilters = {};
+    syncBadge();
   };
 }
 

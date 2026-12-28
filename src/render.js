@@ -37,7 +37,8 @@ NX.degradedCardHtml = function (opts = {}) {
   const title = opts.title || '该模块暂不可用（已安全降级）';
   const reason = opts.reason || '接口返回结构与当前适配版本存在差异，不影响其他模块正常使用。';
   const retryAttr = opts.retryCat ? (' data-nx-retry-cat="' + NX.esc(opts.retryCat) + '"') : '';
-  const diagBtn = typeof NX.showDiagnosticsModal === 'function'
+  const canExportDiag = (NX.isReadOnly?.() || NX.DIAG_EXPORT_ENABLED) && typeof NX.showDiagnosticsModal === 'function';
+  const diagBtn = canExportDiag
     ? '<button type="button" class="nx-stage-btn is-primary" data-nx-open-diag="1">导出脱敏诊断 JSON</button>'
     : '';
   const retryBtn = opts.retryCat
@@ -694,8 +695,12 @@ NX.renderCourses = function (list, chip) {
 
     let truncBanner = '';
     if (catMetaInfo?.truncated) {
+      const isNested = Number(catMetaInfo.rawLoadedCount) > 0 && catMetaInfo.rawLoadedCount < catMetaInfo.loadedCount;
+      const countDesc = isNested
+        ? ('当前分类共 <b>' + catMetaInfo.totalCount + '</b> 门课程，已礼貌加载前 <b>' + catMetaInfo.rawLoadedCount + '</b> 门（<b>' + catMetaInfo.loadedCount + '</b> 个教学班）')
+        : ('当前分类共 <b>' + catMetaInfo.totalCount + '</b> 条，已礼貌加载前 <b>' + catMetaInfo.loadedCount + '</b> 条');
       truncBanner = '<div class="nx-shared-vol-tip" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">' +
-        '<span>ℹ 当前分类共 <b>' + catMetaInfo.totalCount + '</b> 条，已礼貌加载前 <b>' + catMetaInfo.loadedCount + '</b> 条；未搜到后面课程时可输入关键词直连教务检索。</span>' +
+        '<span>ℹ ' + countDesc + '；未搜到后面课程时可输入关键词直连教务检索。</span>' +
         '<button type="button" class="nx-stage-btn nx-btn-xs" data-server-search="1">🔍 服务端关键词检索</button>' +
       '</div>';
     }
@@ -867,16 +872,39 @@ NX.bindCardDelegation = function (listEl) {
       if (firstAvail) selEl.value = firstAvail.grade;
     }
   };
+  let volHoverTimer = 0;
+  let volHoverTarget = null;
+  const cancelVolHover = () => {
+    if (volHoverTimer) { clearTimeout(volHoverTimer); volHoverTimer = 0; }
+    volHoverTarget = null;
+  };
   listEl.addEventListener('mouseover', ev => {
     const sel = ev.target.closest?.('.nx-card-vol-sel');
-    if (sel && !sel.dataset.volPrefetched) {
+    if (!sel || sel === volHoverTarget) return;
+    cancelVolHover();
+    if (sel.dataset.volPrefetched) return;
+    volHoverTarget = sel;
+    volHoverTimer = setTimeout(() => {
+      volHoverTimer = 0;
+      if (!sel.isConnected || volHoverTarget !== sel) return;
       sel.dataset.volPrefetched = '1';
       syncVolSelect(sel);
+    }, 280);
+  });
+  listEl.addEventListener('mouseout', ev => {
+    if (!volHoverTarget) return;
+    const sel = ev.target.closest?.('.nx-card-vol-sel');
+    if (sel && sel === volHoverTarget && !sel.contains(ev.relatedTarget)) {
+      cancelVolHover();
     }
   });
   listEl.addEventListener('focusin', ev => {
     const sel = ev.target.closest?.('.nx-card-vol-sel');
-    if (sel) syncVolSelect(sel);
+    if (sel) {
+      cancelVolHover();
+      sel.dataset.volPrefetched = '1';
+      syncVolSelect(sel);
+    }
   });
 
   listEl.addEventListener('click', async ev => {
@@ -1221,8 +1249,6 @@ NX.renderPreviewTT = function (coursesInput, label) {
       if (cf.begin != null && cf.end != null) return blk.begin < cf.end && cf.begin < blk.end;
       return true;
     });
-    const warnIdSet = new Set();
-    for (const w of campWarns) { if (w.idA) warnIdSet.add(w.idA); if (w.idB) warnIdSet.add(w.idB); }
 
     const activeCampuses = new Map();
     for (const c of allItems) {
@@ -1244,7 +1270,7 @@ NX.renderPreviewTT = function (coursesInput, label) {
     }
 
     let minStart = 480;
-    let maxEnd = season === 'summer' ? 1340 : 1310;
+    let maxEnd = season === 'summer' ? 1350 : 1320;
     for (const b of blocks) {
       if (b.begin < minStart) minStart = Math.floor(b.begin / 30) * 30;
       if (b.end > maxEnd) maxEnd = Math.ceil(b.end / 30) * 30;
@@ -1304,7 +1330,7 @@ NX.renderPreviewTT = function (coursesInput, label) {
       const laneW = colW / b._lanes;
       const left = dayIdx * colW + b._lane * laneW;
       const isConf = isBlockConflicting(c, b);
-      const isCampWarn = !c.manual && warnIdSet.has(c.id);
+      const isCampWarn = NX.isBlockCrossCampusWarn ? NX.isBlockCrossCampusWarn(c, b, campWarns) : false;
       const isCompact = height < 44;
       const cpStyle = !c.manual ? NX.campusStyleOf(b.campusId || c.campusId || b.campusName || c.campusName) : null;
 
@@ -1481,10 +1507,40 @@ NX.renderVolunteerList = function () {
     let summaryHtml = '';
     if (plan.current != null) {
       const improved = plan.changes.length > 0;
-      const curLabel = plan.hasEstimated ? ('综合评估：' + NX.formatProbBand(plan.current)) : ('当前全中概率 ' + NX.formatJointProb(plan.current));
-      const bestLabel = plan.hasEstimated
-        ? (improved ? ('调整后预期更优（参考）') : '当前排序已较优')
-        : ('最优配比 ' + NX.formatJointProb(plan.best));
+      let curLabel;
+      let bestLabel;
+      if (plan.hasSharedPool && plan.sharedSummary) {
+        const sh = plan.sharedSummary;
+        const estTag = plan.hasEstimated ? '（参考）' : '';
+        if (plan.nonSharedCurrent == null) {
+          curLabel = '共用队列期望中签 ' + sh.curExp.toFixed(1) + '/' + sh.count + ' 门' + estTag;
+          bestLabel = improved
+            ? ('调整后约 ' + sh.bestExp.toFixed(1) + ' 门（更优）')
+            : '当前排序已较优';
+        } else {
+          const nsCur = plan.hasEstimated
+            ? ('主修/方案：' + NX.formatProbBand(plan.nonSharedCurrent))
+            : ('主修/方案全中 ' + NX.formatJointProb(plan.nonSharedCurrent));
+          curLabel = nsCur + ' · 公选期望 ' + sh.curExp.toFixed(1) + ' 门';
+          if (improved) {
+            const bestParts = [];
+            if (plan.nonSharedBest != null && plan.nonSharedBest > plan.nonSharedCurrent + 1e-6) {
+              bestParts.push(plan.hasEstimated ? '主修/方案更优' : ('主修/方案全中 ' + NX.formatJointProb(plan.nonSharedBest)));
+            }
+            if (sh.bestExp > sh.curExp + 1e-6) {
+              bestParts.push('公选约 ' + sh.bestExp.toFixed(1) + ' 门');
+            }
+            bestLabel = bestParts.length ? ('调整后 ' + bestParts.join(' · ')) : '调整后预期更优';
+          } else {
+            bestLabel = '当前排序已较优';
+          }
+        }
+      } else {
+        curLabel = plan.hasEstimated ? ('综合评估：' + NX.formatProbBand(plan.current)) : ('当前全中概率 ' + NX.formatJointProb(plan.current));
+        bestLabel = plan.hasEstimated
+          ? (improved ? ('调整后预期更优（参考）') : '当前排序已较优')
+          : ('最优配比 ' + NX.formatJointProb(plan.best));
+      }
       summaryHtml =
         '<details class="nx-mix"' + (improved ? ' open' : '') + '>' +
           '<summary>' +
@@ -1850,8 +1906,8 @@ NX.renderDrafts = function () {
           '<button type="button" data-dr-act="export-ics" data-dr-i="' + idx + '">导出 .ics</button>' +
           '<button type="button" data-dr-act="export" data-dr-i="' + idx + '">导出 JSON</button>' +
           '<button type="button" class="nx-draft-go" data-dr-act="submit" data-dr-i="' + idx + '"' +
-            (NX.isReadOnly() ? ' disabled aria-disabled="true" title="' + esc(NX.READ_ONLY_MSG) + '"' : '') + '>' +
-            (NX.isReadOnly() ? '差量提交 (只读已锁)' : '差量提交') + '</button>' +
+            ((NX.isReadOnly() || !NX.canPromoteDraft()) ? ' disabled aria-disabled="true" title="' + esc(NX.isReadOnly() ? NX.READ_ONLY_MSG : NX.REALTIME_DRAFT_LOCK_MSG) + '"' : '') + '>' +
+            (NX.isReadOnly() ? '差量提交 (只读已锁)' : (!NX.canPromoteDraft() ? '差量提交 (正选暂锁)' : '差量提交')) + '</button>' +
           '<button type="button" class="nx-draft-del" data-dr-act="del" data-dr-i="' + idx + '">删除</button>' +
         '</div>' + rowsHtml + '</div>';
     }).join('');

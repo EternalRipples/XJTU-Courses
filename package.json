@@ -1,6 +1,6 @@
 {
   "name": "xjtu-courses",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "XJTU Courses — 西安交通大学本科生选课增强与可视化排课浏览器扩展（Manifest V3）",
   "license": "MIT",
