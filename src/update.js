@@ -57,21 +57,47 @@ NX.checkUpdate = async function (force = false) {
   const { store, CUR_VER, RELEASE_VER, DANGEROUS_VERS, GITHUB_REPO } = NX;
   if (DANGEROUS_VERS.includes(CUR_VER)) {
     NX.showDangerBanner();
-    return;
+    return { status: 'dangerous', current: RELEASE_VER };
   }
-  if (!GITHUB_REPO) return;
+  if (!GITHUB_REPO) return { status: 'disabled' };
   try {
     if (!force) {
       const lastCheck = await store.get('lastUpdateCheck');
-      if (lastCheck && Date.now() - lastCheck < 30 * 60 * 1000) return;
+      if (lastCheck && Date.now() - lastCheck < 30 * 60 * 1000) return { status: 'skipped' };
     }
-    const resp = await fetch('https://api.github.com/repos/' + GITHUB_REPO + '/releases/latest', { cache: 'no-store' });
-    if (!resp.ok) return;
+    const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), 8000) : null;
+    let resp;
+    try {
+      resp = await fetch('https://api.github.com/repos/' + GITHUB_REPO + '/releases/latest', {
+        cache: 'no-store',
+        signal: ctrl?.signal,
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (!resp.ok) {
+      if (resp.status === 403 || resp.status === 429) {
+        return {
+          status: 'rate_limited',
+          httpStatus: resp.status,
+          msg: 'GitHub API 访问受限（HTTP ' + resp.status + '，校园网共享出口易触发匿名限流），请点击顶栏 GitHub 图标查看 Releases',
+        };
+      }
+      return {
+        status: 'error',
+        httpStatus: resp.status,
+        msg: '检查更新失败（GitHub 返回 HTTP ' + resp.status + '），请稍后重试',
+      };
+    }
     const data = await resp.json();
     await store.set('lastUpdateCheck', Date.now());
     const remote = String(data.tag_name || '').replace(/^v/, '');
-    if (!NX.parseReleaseVersion(remote) || NX.cmpVer(remote, RELEASE_VER) < 0) return;
-    if (NX.cmpVer(remote, RELEASE_VER) > 0) {
+    if (!NX.parseReleaseVersion(remote)) {
+      return { status: 'error', msg: '无法解析远端版本号，请前往 GitHub Releases 核对' };
+    }
+    const cmp = NX.cmpVer(remote, RELEASE_VER);
+    if (cmp > 0) {
       NX.showUpdateBanner(remote, 'https://github.com/' + GITHUB_REPO + '/releases/latest');
     }
     const notice = NX.releaseNotice(data.body);
@@ -79,7 +105,18 @@ NX.checkUpdate = async function (force = false) {
     if (notice && await store.get('dismissedReleaseNotice') !== key) {
       NX.showReleaseNotice(notice, key);
     }
-  } catch (e) { /* fail-soft */ }
+    return {
+      status: cmp > 0 ? 'update_available' : 'up_to_date',
+      current: RELEASE_VER,
+      remote,
+    };
+  } catch (e) {
+    const isTimeout = e?.name === 'AbortError';
+    return {
+      status: 'error',
+      msg: isTimeout ? '检查更新超时（连接 GitHub 超时），请稍后或手动查看 GitHub Releases' : '检查更新失败（网络异常或无法访问 GitHub）',
+    };
+  }
 };
 
 NX.showUpdateBanner = function (ver, url) {

@@ -27,16 +27,30 @@ function _icsEscape(text) {
     .replace(/\r?\n/g, '\\n');
 }
 
+function _utf8CharBytes(ch) {
+  const cp = ch.codePointAt(0);
+  if (cp <= 0x7f) return 1;
+  if (cp <= 0x7ff) return 2;
+  if (cp <= 0xffff) return 3;
+  return 4;
+}
+
+// 严格按 RFC 5545 §3.1 规定以 UTF-8 75 字节 (octets) 折行，且绝不在多字节字符中间截断
 function _foldIcsLine(line) {
-  if (line.length <= 72) return line;
+  const chars = Array.from(String(line || ''));
   const parts = [];
   let cur = '';
-  for (const ch of line) {
-    if (cur.length >= 70) {
+  let curBytes = 0;
+  const maxBytes = 75;
+  for (const ch of chars) {
+    const chBytes = _utf8CharBytes(ch);
+    if (curBytes + chBytes > maxBytes && cur.length > 0) {
       parts.push(cur);
       cur = ' ' + ch;
+      curBytes = 1 + chBytes;
     } else {
       cur += ch;
+      curBytes += chBytes;
     }
   }
   if (cur) parts.push(cur);
@@ -184,6 +198,14 @@ NX.buildTimetableIcs = function (coursesInput, opts = {}) {
         lines.push(_foldIcsLine('SUMMARY:' + _icsEscape(summary)));
         if (locText) lines.push(_foldIcsLine('LOCATION:' + _icsEscape(locText)));
         if (descParts.length) lines.push(_foldIcsLine('DESCRIPTION:' + _icsEscape(descParts.join('\n'))));
+        const alarmMin = parseInt(opts.alarmMinutes, 10) || 0;
+        if (alarmMin > 0) {
+          lines.push('BEGIN:VALARM');
+          lines.push('ACTION:DISPLAY');
+          lines.push(_foldIcsLine('DESCRIPTION:' + _icsEscape('即将上课：' + summary)));
+          lines.push('TRIGGER:-PT' + alarmMin + 'M');
+          lines.push('END:VALARM');
+        }
         lines.push('END:VEVENT');
       }
     }
@@ -203,8 +225,15 @@ NX.planTimetableExportLayout = function (coursesInput, opts = {}) {
 
   const conflicts = NX.detectConflicts(courses, { season, includeManual: opts.includeManual !== false });
   const campWarns = NX.detectCrossCampusWarnings(courses, { season });
-  const conflictNames = new Set();
-  for (const cf of conflicts) { conflictNames.add(cf.a); conflictNames.add(cf.b); }
+  const isSlotConflicting = (courseObj, range) => conflicts.some(cf => {
+    const matchCourse = cf.idA || cf.idB
+      ? (cf.idA === courseObj.id || cf.idB === courseObj.id)
+      : (cf.a === (courseObj.name || courseObj.courseCode) || cf.b === (courseObj.name || courseObj.courseCode));
+    if (!matchCourse) return false;
+    if (cf.dayNum != null && cf.dayNum !== range.day) return false;
+    if (cf.begin != null && cf.end != null) return range.begin < cf.end && cf.begin < range.end;
+    return true;
+  });
   const warnCourseIds = new Set();
   for (const w of campWarns) { if (w.idA) warnCourseIds.add(w.idA); if (w.idB) warnCourseIds.add(w.idB); }
 
@@ -234,7 +263,7 @@ NX.planTimetableExportLayout = function (coursesInput, opts = {}) {
         location: r.location || c.location || '',
         campusName: r.campusName || campName || '',
         campusStyle: campStyle,
-        isConflict: conflictNames.has(c.name || c.courseCode),
+        isConflict: isSlotConflicting(c, r),
         isCampusWarn: !c.manual && warnCourseIds.has(c.id),
       });
     }
@@ -369,12 +398,21 @@ NX.renderTimetableCanvas = function (canvas, coursesInput, opts = {}) {
   ctx.lineWidth = 1;
   ctx.stroke();
 
-  // Header
+  // Header (先测算右上角校区图例总宽度，防止草稿名略长或校区多时标题与图例重叠)
   const innerX = pad + 26;
   const innerW = W - (pad + 26) * 2;
+  let legendTotalW = 0;
+  if (layout.campuses.length) {
+    ctx.font = '600 12px ' + font;
+    for (const cp of layout.campuses) {
+      legendTotalW += ctx.measureText(cp.name).width + 28 + 8;
+    }
+  }
+  const titleMaxW = Math.max(240, innerW - legendTotalW - (legendTotalW > 0 ? 16 : 0));
   ctx.fillStyle = ink;
   ctx.font = '700 22px ' + font;
-  ctx.fillText('XJTU Courses · ' + label, innerX, pad + 38);
+  const safeTitle = _wrapLines(ctx, 'XJTU Courses · ' + label, titleMaxW, 1)[0] || ('XJTU Courses · ' + label);
+  ctx.fillText(safeTitle, innerX, pad + 38);
 
   const countLabel = layout.sectionCount > layout.courseCount
     ? (layout.courseCount + ' 门课程 (' + layout.sectionCount + ' 志愿) · ' + layout.totalCredits + ' 学分')
@@ -549,8 +587,9 @@ NX.renderTimetableCanvas = function (canvas, coursesInput, opts = {}) {
   ctx.font = '500 11.5px ' + font;
   if (layout.campWarns.length) {
     ctx.fillStyle = isDark ? '#fcd34d' : '#9a5b08';
+    const extraCount = layout.campWarns.length > 2 ? (' 等共 ' + layout.campWarns.length + ' 处') : '';
     const warnSummary = '🚌 跨校区通勤预警：' + layout.campWarns.slice(0, 2)
-      .map(w => `${w.day} ${w.a}(${w.campusA})→${w.b}(${w.campusB}) 仅隔${w.gapMin}分钟`).join('；');
+      .map(w => `${w.day} ${w.a}(${w.campusA})→${w.b}(${w.campusB}) 仅隔${w.gapMin}分钟`).join('；') + extraCount;
     ctx.fillText(_wrapLines(ctx, warnSummary, innerW, 1)[0] || '', innerX, footY);
   }
   const footLine2Y = layout.campWarns.length ? (footY + 22) : footY + 4;
@@ -613,12 +652,21 @@ NX.downloadTimetableIcs = function (courses, opts = {}) {
     season: opts.season || NX.state?.season || 'winter',
     termStartDate: opts.termStartDate,
     includeManual: opts.includeManual !== false,
+    alarmMinutes: opts.alarmMinutes ?? 0,
   });
   const filename = 'xjtu-courses-' + _safeFilenamePart(label) + '-' + new Date().toISOString().slice(0, 10) + '.ics';
   const blob = new Blob([ics], { type: 'text/calendar;charset=utf-8' });
   NX.triggerBlobDownload(blob, filename);
   NX.showXkResult?.({ ok: true, msg: '已导出标准日历文件：' + filename });
   return ics;
+};
+
+NX.alignToMondayYmd = function (ymd) {
+  const dt = _parseYmdUtc(ymd);
+  if (!dt) return NX.defaultTermStartDate();
+  const dow = (dt.getUTCDay() + 6) % 7; // Monday=0..Sunday=6
+  dt.setUTCDate(dt.getUTCDate() - dow);
+  return dt.getUTCFullYear() + '-' + _pad2(dt.getUTCMonth() + 1) + '-' + _pad2(dt.getUTCDate());
 };
 
 NX.showIcsExportModal = function (courses, label) {
@@ -635,26 +683,58 @@ NX.showIcsExportModal = function (courses, label) {
     NX.downloadTimetableIcs(list, { label });
     return;
   }
-  const savedStart = (() => { try { return localStorage.getItem('xjtu-courses:termStart') || ''; } catch (e) { return ''; } })();
-  const defStart = savedStart || NX.defaultTermStartDate();
+  const defStart = NX.state?.termStart || NX.defaultTermStartDate();
   title.textContent = '导出标准日历 (.ics) · ' + (label || '周课表');
   body.innerHTML =
     '<div class="nx-manual-form">' +
       '<label>学期第 1 周周一日期（用于精确对齐 1-16 周与单双周日程）' +
         '<input type="date" id="nx-ics-start" class="nx-inp" value="' + NX.esc(defStart) + '">' +
       '</label>' +
+      '<div id="nx-ics-dow-warn" class="nx-st err" style="display:none;margin:0"></div>' +
+      '<label>课前提醒（VALARM）' +
+        '<select id="nx-ics-alarm" class="nx-inp">' +
+          '<option value="15" selected>上课前 15 分钟提醒</option>' +
+          '<option value="30">上课前 30 分钟提醒</option>' +
+          '<option value="0">不添加课前提醒</option>' +
+        '</select>' +
+      '</label>' +
       '<label style="display:flex;align-items:center;gap:8px;flex-direction:row;font-weight:500">' +
         '<input type="checkbox" id="nx-ics-manual" checked> 同时包含自定义时间占用' +
       '</label>' +
-      '<div class="nx-manual-hint">生成的标准 RFC 5545 .ics 文件可直接导入 Apple 日历、Outlook、Google Calendar 及手机系统日历（纯本地生成，不上传任何数据）。</div>' +
+      '<div class="nx-manual-hint">生成的标准 RFC 5545 .ics 文件（UTF-8 75 字节规范折行）可直接导入 Apple 日历、Outlook、Google Calendar 及手机系统日历（纯本地生成）。</div>' +
       '<button type="button" id="nx-ics-confirm" class="nx-ai-btn">下载 .ics 日历文件</button>' +
     '</div>';
   mask.classList.add('show');
+
+  const startEl = $('nx-ics-start');
+  const warnEl = $('nx-ics-dow-warn');
+  const checkMonday = () => {
+    if (!startEl || !warnEl) return;
+    const dt = _parseYmdUtc(startEl.value);
+    if (!dt) { warnEl.style.display = 'none'; return; }
+    const dow = dt.getUTCDay(); // 1 === Monday
+    if (dow !== 1) {
+      const cn = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dow];
+      const aligned = NX.alignToMondayYmd(startEl.value);
+      warnEl.style.display = '';
+      warnEl.innerHTML = '⚠ 所选日期是 <b>' + cn + '</b>（非周一），导出后全学期课程会整体偏移。' +
+        '<button type="button" class="nx-stage-btn" id="nx-ics-align-mon" style="margin-left:6px;padding:2px 8px;font-size:11px">对齐至 ' + aligned + ' (周一)</button>';
+      const alignBtn = $('nx-ics-align-mon');
+      if (alignBtn) alignBtn.onclick = () => { startEl.value = aligned; checkMonday(); };
+    } else {
+      warnEl.style.display = 'none';
+    }
+  };
+  if (startEl) startEl.onchange = checkMonday;
+  checkMonday();
+
   $('nx-ics-confirm').onclick = () => {
-    const startVal = $('nx-ics-start')?.value || defStart;
-    try { localStorage.setItem('xjtu-courses:termStart', startVal); } catch (e) {}
+    const startVal = startEl?.value || defStart;
+    if (NX.state) NX.state.termStart = startVal;
+    NX.store?.set?.('termStart', startVal).catch?.(() => {});
     const incManual = Boolean($('nx-ics-manual')?.checked);
-    NX.downloadTimetableIcs(list, { label, termStartDate: startVal, includeManual: incManual });
+    const alarmMinutes = parseInt($('nx-ics-alarm')?.value || '0', 10) || 0;
+    NX.downloadTimetableIcs(list, { label, termStartDate: startVal, includeManual: incManual, alarmMinutes });
     mask.classList.remove('show');
   };
 };

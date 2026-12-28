@@ -56,17 +56,35 @@ NX.parseClockRanges = function (raw) {
   return out;
 };
 
-// ─── Unified Schedule Slot Resolver ───────────────────────────
+// ─── Unified Schedule Slot Resolver (带 WeakMap 缓存避免重复正则解析) ──
+const _SCHED_CACHE = new WeakMap();
+
 NX.scheduleRanges = function (course, season) {
   if (!course) return [];
   const curSeason = season || NX.state?.season || 'winter';
 
+  const sig = curSeason + '|' +
+    (course.timeText || '') + '|' +
+    (course.location || '') + '|' +
+    (course.remark || '') + '|' +
+    (course.campusId || '') + '|' +
+    (course.campusName || '') + '|' +
+    (Array.isArray(course.scheduleSlots) ? course.scheduleSlots.length : '') + '|' +
+    (NX.adapter?.scheduleSig ? NX.adapter.scheduleSig(course) : '') + '|' +
+    (course.manual ? [course.day, course.begin, course.end, course.weekText].join(':') : '');
+
+  if (typeof course === 'object') {
+    const cached = _SCHED_CACHE.get(course);
+    if (cached && cached.sig === sig) return cached.ranges;
+  }
+
+  let ranges = [];
   if (course.manual && course.begin && course.end) {
     const day = parseInt(course.day, 10);
     const begin = NX.pvToMin(course.begin);
     const end = NX.pvToMin(course.end);
     if (day >= 1 && day <= 7 && Number.isFinite(begin) && Number.isFinite(end) && end > begin) {
-      return [{
+      ranges = [{
         day, begin, end, beginSec: null, endSec: null,
         slot: course.begin + '-' + course.end,
         weekText: course.weekText || '',
@@ -75,17 +93,23 @@ NX.scheduleRanges = function (course, season) {
         campusId: '', campusName: '',
       }];
     }
-    return [];
+  } else {
+    if (NX.adapter?.parseSchedule) {
+      const parsed = NX.adapter.parseSchedule(course, curSeason);
+      if (parsed && parsed.length) ranges = parsed;
+    }
+    if (!ranges.length && Array.isArray(course.scheduleSlots) && course.scheduleSlots.length) {
+      ranges = course.scheduleSlots;
+    }
+    if (!ranges.length) {
+      ranges = NX.parseClockRanges(course.timeText || course.remark || '');
+    }
   }
 
-  if (NX.adapter?.parseSchedule) {
-    const parsed = NX.adapter.parseSchedule(course, curSeason);
-    if (parsed && parsed.length) return parsed;
+  if (typeof course === 'object') {
+    _SCHED_CACHE.set(course, { sig, ranges });
   }
-  if (Array.isArray(course.scheduleSlots) && course.scheduleSlots.length) {
-    return course.scheduleSlots;
-  }
-  return NX.parseClockRanges(course.timeText || course.remark || '');
+  return ranges;
 };
 
 NX.rangesOverlap = function (a, b) {
@@ -286,13 +310,20 @@ NX.detectConflicts = function (courses, opts = {}) {
       for (const prev of spans) {
         if (NX.isSameCourseSibling(prev.course, c)) continue;
         if (NX.rangesOverlap(prev, r)) {
-          const names = [prev.course.name || prev.course.courseCode, c.name || c.courseCode].sort();
-          const key = r.day + '|' + Math.max(prev.begin, r.begin) + '|' + names.join('::');
+          const ids = [String(prev.course.id || prev.course.name || ''), String(c.id || c.name || '')].sort();
+          const overlapStart = Math.max(prev.begin, r.begin);
+          const overlapEnd = Math.min(prev.end, r.end);
+          const key = r.day + '|' + overlapStart + '|' + overlapEnd + '|' + ids.join('::');
           if (!seen.has(key)) {
             seen.add(key);
             conflicts.push({
+              dayNum: r.day,
               day: NX.dayLabel(r.day),
+              begin: overlapStart,
+              end: overlapEnd,
               slot: r.slot || (NX.formatClock(r.begin) + '-' + NX.formatClock(r.end)),
+              idA: prev.course.id || '',
+              idB: c.id || '',
               a: prev.course.name || prev.course.courseCode,
               b: c.name || c.courseCode,
             });
@@ -488,12 +519,12 @@ NX.findPreviewCampusWarnings = function (course) {
   return warnings;
 };
 
-// ─── Favorites & Volunteer Locks ──────────────────────────────
+// ─── Favorites & Volunteer Locks (按学号哈希 + 轮次隔离) ───────
 NX.loadFavorites = async function (batchCode) {
-  const key = 'favorites_' + (batchCode || 'default');
-  const saved = (await NX.store.get(key)) || {};
+  const bc = batchCode || NX.state?.batchCode || 'default';
+  const saved = (await NX.loadScoped('favorites', ['favorites_' + bc], { batchCode: bc })) || {};
   NX.state.favorites = new Map(Object.entries(saved));
-  NX.state.favoritesBatch = batchCode || 'default';
+  NX.state.favoritesBatch = bc;
 };
 
 NX.setFavorite = async function (course, save) {
@@ -503,13 +534,13 @@ NX.setFavorite = async function (course, save) {
   } else {
     NX.state.favorites.delete(course.id);
   }
-  const key = 'favorites_' + (NX.state.favoritesBatch || NX.state.batchCode || 'default');
-  await NX.store.set(key, Object.fromEntries(NX.state.favorites.entries()));
+  const bc = NX.state.favoritesBatch || NX.state.batchCode || 'default';
+  await NX.saveScoped('favorites', Object.fromEntries(NX.state.favorites.entries()), { batchCode: bc });
 };
 
 NX.loadVolunteerLocks = async function (batchCode) {
-  const key = 'volLocks_' + (batchCode || 'default');
-  const arr = (await NX.store.get(key)) || [];
+  const bc = batchCode || NX.state?.batchCode || 'default';
+  const arr = (await NX.loadScoped('volLocks', ['volLocks_' + bc], { batchCode: bc })) || [];
   NX.state.volunteerLocks = new Set(Array.isArray(arr) ? arr : []);
 };
 
@@ -517,8 +548,8 @@ NX.setVolunteerLock = async function (id, locked) {
   if (!id) return;
   if (locked) NX.state.volunteerLocks.add(id);
   else NX.state.volunteerLocks.delete(id);
-  const key = 'volLocks_' + (NX.state.batchCode || 'default');
-  await NX.store.set(key, Array.from(NX.state.volunteerLocks));
+  const bc = NX.state.batchCode || 'default';
+  await NX.saveScoped('volLocks', Array.from(NX.state.volunteerLocks), { batchCode: bc });
 };
 
 // ─── Stage Cart & Drafts Management ───────────────────────────
@@ -571,7 +602,7 @@ NX.addToStage = async function (courseOrId, selectedRank) {
     return false;
   }
   NX.state.stageCart.push(NX.snapshotCourseForStage(course, selectedRank));
-  await NX.store.set('stageCart', NX.state.stageCart);
+  await NX.saveScoped('stageCart', NX.state.stageCart);
   NX.invalidatePreview();
   NX.renderStageCart?.();
   NX.updateStudioStats?.();
@@ -585,7 +616,7 @@ NX.removeFromStage = async function (id) {
   const before = NX.state.stageCart.length;
   NX.state.stageCart = NX.state.stageCart.filter(s => s.id !== id);
   if (NX.state.stageCart.length === before) return;
-  await NX.store.set('stageCart', NX.state.stageCart);
+  await NX.saveScoped('stageCart', NX.state.stageCart);
   NX.invalidatePreview();
   NX.renderStageCart?.();
   NX.updateStudioStats?.();
@@ -597,7 +628,7 @@ NX.updateStageVolunteer = async function (id, rank) {
   const item = NX.state.stageCart.find(s => s.id === id);
   if (!item) return;
   item.selectedRank = Math.max(1, Math.min(5, parseInt(rank, 10) || 1));
-  await NX.store.set('stageCart', NX.state.stageCart);
+  await NX.saveScoped('stageCart', NX.state.stageCart);
   NX.renderStageCart?.();
   if (NX.state.previewMode === 'stage') NX.renderPreviewTT?.(NX.state.stageCart, '暂存箱预览');
 };
@@ -611,10 +642,13 @@ NX.saveDraftByName = async function (name, courses) {
   if (existIdx >= 0) {
     drafts[existIdx] = { id: drafts[existIdx].id, name: draftName, courses: list, updatedAt: Date.now() };
   } else if (drafts.length >= 5) {
-    const replaceName = typeof window !== 'undefined' && typeof window.prompt === 'function'
-      ? window.prompt('最多保存 5 份草稿，请输入要替换的草稿编号 (1-5)：\n' +
-          drafts.map((d, i) => (i + 1) + '. ' + d.name + ' (' + d.courses.length + '门)').join('\n'), '5')
-      : null;
+    const replaceName = await NX.promptModal({
+      title: '草稿槽位已满（最多 5 份）',
+      message: '请输入要替换的草稿编号 (1-5)：\n' +
+        drafts.map((d, i) => (i + 1) + '. ' + d.name + ' (' + d.courses.length + '门)').join('\n'),
+      defaultValue: '5',
+      placeholder: '1 - 5',
+    });
     const rIdx = parseInt(replaceName, 10) - 1;
     if (!Number.isInteger(rIdx) || rIdx < 0 || rIdx >= drafts.length) return false;
     drafts[rIdx] = { id: 'draft_' + Date.now(), name: draftName, courses: list, updatedAt: Date.now() };
@@ -622,7 +656,7 @@ NX.saveDraftByName = async function (name, courses) {
     drafts.push({ id: 'draft_' + Date.now(), name: draftName, courses: list, updatedAt: Date.now() });
   }
   NX.state.savedDrafts = drafts;
-  await NX.store.set('drafts', drafts);
+  await NX.saveScoped('drafts', drafts);
   NX.renderDrafts?.();
   NX.updateStudioStats?.();
   NX.showXkResult({ ok: true, msg: '已保存草稿「' + draftName + '」（' + list.length + '门）' });
@@ -647,7 +681,7 @@ NX.deleteDraft = async function (idx) {
   const drafts = NX.state.savedDrafts || [];
   if (idx < 0 || idx >= drafts.length) return;
   const removed = drafts.splice(idx, 1)[0];
-  await NX.store.set('drafts', drafts);
+  await NX.saveScoped('drafts', drafts);
   if (NX.state.previewMode === 'draft' && NX.state.previewDraftIdx === idx) {
     NX.state.previewMode = 'selected';
     NX.state.previewDraftIdx = -1;
@@ -663,7 +697,7 @@ NX.loadDraftToStage = async function (idx) {
   const draft = (NX.state.savedDrafts || [])[idx];
   if (!draft) return;
   NX.state.stageCart = (draft.courses || []).map(c => ({ ...c }));
-  await NX.store.set('stageCart', NX.state.stageCart);
+  await NX.saveScoped('stageCart', NX.state.stageCart);
   NX.invalidatePreview();
   NX.renderStageCart?.();
   NX.updateStudioStats?.();
@@ -747,7 +781,7 @@ NX.importToStage = async function (rawText) {
     existingIds.add(id);
     added++;
   }
-  await NX.store.set('stageCart', NX.state.stageCart);
+  await NX.saveScoped('stageCart', NX.state.stageCart);
   NX.invalidatePreview();
   NX.renderStageCart?.();
   NX.updateStudioStats?.();
@@ -756,15 +790,16 @@ NX.importToStage = async function (rawText) {
   return { ok: added > 0, added };
 };
 
-// ─── Diff Submission (人工二次确认后顺序低速提交) ───────────────
+// ─── Diff Submission (人工二次确认后顺序低速提交，兼容预选公选课补齐与不可退选保护) ──
 NX.computeDraftDiff = function (draftCourses, currentSelected, isPreselect) {
   const curMap = new Map((currentSelected || []).map(c => [c.id, c]));
   const draftMap = new Map((draftCourses || []).map(c => [c.id, c]));
-  const toDrop = [], toAdjust = [], toSubmit = [], unchanged = [];
+  const toDrop = [], skippedLockedDrops = [], toAdjust = [], toSubmit = [], unchanged = [];
 
   for (const [id, cur] of curMap.entries()) {
     if (!draftMap.has(id)) {
-      toDrop.push(cur);
+      if (cur.canDelete === false) skippedLockedDrops.push(cur);
+      else toDrop.push(cur);
     } else {
       const target = draftMap.get(id);
       if (isPreselect && target.selectedRank != null && cur.selectedRank != null &&
@@ -778,7 +813,7 @@ NX.computeDraftDiff = function (draftCourses, currentSelected, isPreselect) {
   for (const [id, item] of draftMap.entries()) {
     if (!curMap.has(id)) toSubmit.push(item);
   }
-  return { toDrop, toAdjust, toSubmit, unchanged };
+  return { toDrop, skippedLockedDrops, toAdjust, toSubmit, unchanged };
 };
 
 NX.promoteDraft = async function (idx) {
@@ -790,7 +825,9 @@ NX.promoteDraft = async function (idx) {
   const draft = (NX.state.savedDrafts || [])[idx];
   if (!draft || !draft.courses?.length) return { ok: false, msg: '草稿为空' };
 
-  const currentSelected = await adapter.fetchSelected().catch(() => NX.state.allCourses.filter(c => c.selected));
+  // 走统一 refreshSelected（含预选期公选课 XGXK 补齐，且强制绕过旧缓存获取最新服务端状态）
+  const currentSelected = await NX.refreshSelected({ forceFallbackSync: true, bypassCache: true })
+    .catch(() => NX.state.allCourses.filter(c => c.selected));
   const diff = NX.computeDraftDiff(draft.courses, currentSelected, NX.state.isPreselectPhase);
   if (diff.toAdjust.length && !NX.canChangeVolunteer()) {
     const msg = '草稿中包含 ' + diff.toAdjust.length + ' 项志愿修改；' + NX.CHANGE_VOL_LOCK_MSG;
@@ -798,24 +835,76 @@ NX.promoteDraft = async function (idx) {
     return { ok: false, blocked: true, code: 'HIGH_RISK_DISABLED', msg };
   }
   if (!diff.toDrop.length && !diff.toAdjust.length && !diff.toSubmit.length) {
-    NX.showXkResult({ ok: true, msg: '当前已选课表已与草稿「' + draft.name + '」一致，无需提交' });
+    const extra = diff.skippedLockedDrops.length ? ('（另有 ' + diff.skippedLockedDrops.length + ' 门不可退选课程已自动保留）') : '';
+    NX.showXkResult({ ok: true, msg: '当前已选课表已与草稿「' + draft.name + '」一致，无需提交' + extra });
     return { ok: true, diff };
   }
 
-  const lines = ['即将按差量提交草稿「' + draft.name + '」：'];
-  if (diff.toDrop.length) lines.push('\n【退选 ' + diff.toDrop.length + ' 门】\n' + diff.toDrop.map(c => '  - ' + c.name + ' (' + c.teacher + ')').join('\n'));
-  if (diff.toAdjust.length) lines.push('\n【调整志愿 ' + diff.toAdjust.length + ' 门】\n' + diff.toAdjust.map(x => '  - ' + x.course.name + '：第' + x.from + '志愿 → 第' + x.to + '志愿').join('\n'));
-  if (diff.toSubmit.length) lines.push('\n【新选 ' + diff.toSubmit.length + ' 门】\n' + diff.toSubmit.map(c => '  + ' + c.name + ' (' + c.teacher + (NX.state.isPreselectPhase ? (' · 第' + (c.selectedRank || 1) + '志愿') : '') + ')').join('\n'));
-  lines.push('\n注意：将逐条礼貌提交至教务系统，中途如被拒不会自动回滚。确认执行？');
+  // 在即选即得（正选/补退选）阶段：将不与待退课程冲突的新选课排在退选之前，避免先退热门课而新课没抢到
+  const isRealtime = !NX.state.isPreselectPhase;
+  const submitBeforeDrop = [];
+  const submitAfterDrop = [];
+  if (isRealtime && diff.toDrop.length && diff.toSubmit.length) {
+    for (const cand of diff.toSubmit) {
+      const conflictsWithDrop = diff.toDrop.some(d => {
+        if (NX.isSameCourseSibling(cand, d)) return true;
+        const rA = NX.scheduleRanges(cand);
+        const rB = NX.scheduleRanges(d);
+        return rA.some(a => rB.some(b => NX.rangesOverlap(a, b)));
+      });
+      if (conflictsWithDrop) submitAfterDrop.push(cand);
+      else submitBeforeDrop.push(cand);
+    }
+  } else {
+    submitAfterDrop.push(...diff.toSubmit);
+  }
 
-  const confirmed = typeof window !== 'undefined' && typeof window.confirm === 'function'
-    ? window.confirm(lines.join('\n')) : true;
-  if (!confirmed) return { ok: false, cancelled: true };
+  const lines = ['即将按差量提交草稿「' + draft.name + '」：'];
+  if (submitBeforeDrop.length) {
+    lines.push('\n【优先新选 ' + submitBeforeDrop.length + ' 门（与待退课无冲突，先占座更安全）】\n' +
+      submitBeforeDrop.map(c => '  + ' + c.name + ' (' + c.teacher + ')').join('\n'));
+  }
+  if (diff.toDrop.length) {
+    lines.push('\n【退选 ' + diff.toDrop.length + ' 门】\n' +
+      diff.toDrop.map(c => '  - ' + c.name + ' (' + c.teacher + ')').join('\n'));
+  }
+  if (diff.skippedLockedDrops.length) {
+    lines.push('\n【已自动跳过 ' + diff.skippedLockedDrops.length + ' 门不可退选课程】\n' +
+      diff.skippedLockedDrops.map(c => '  🔒 ' + c.name + ' (' + c.teacher + ')').join('\n'));
+  }
+  if (diff.toAdjust.length) {
+    lines.push('\n【调整志愿 ' + diff.toAdjust.length + ' 门】\n' +
+      diff.toAdjust.map(x => '  - ' + x.course.name + '：第' + x.from + '志愿 → 第' + x.to + '志愿').join('\n'));
+  }
+  if (submitAfterDrop.length) {
+    lines.push('\n【新选 ' + submitAfterDrop.length + ' 门】\n' +
+      submitAfterDrop.map(c => '  + ' + c.name + ' (' + c.teacher + (NX.state.isPreselectPhase ? (' · 第' + (c.selectedRank || 1) + '志愿') : '') + ')').join('\n'));
+  }
+  if (isRealtime && diff.toDrop.length) {
+    lines.push('\n⚠ 特别提醒：当前为正选/补退选即选即得阶段，退选热门课后名额可能立刻被他人选走，中途如被拒不会自动回滚！');
+  } else {
+    lines.push('\n注意：将逐条礼貌提交至教务系统，中途如被拒不会自动回滚。确认执行？');
+  }
+
+  const confirmed = await NX.confirmModal({
+    title: '确认差量提交草稿',
+    message: lines.join('\n'),
+    okText: '确认逐条提交',
+    cancelText: '取消',
+    danger: isRealtime && diff.toDrop.length > 0,
+  });
+  if (!confirmed || confirmed === 'cancel') return { ok: false, cancelled: true };
 
   let okCount = 0;
   const failures = [];
   const pause = () => new Promise(r => setTimeout(r, 1000));
 
+  for (const c of submitBeforeDrop) {
+    NX.showXkResult({ ok: true, msg: '正在优先新选：' + c.name + '…' });
+    const r = await adapter.selectCourse(c, c.selectedRank);
+    if (r.ok) okCount++; else failures.push('选课 ' + c.name + ': ' + r.msg);
+    await pause();
+  }
   for (const c of diff.toDrop) {
     NX.showXkResult({ ok: true, msg: '正在退选：' + c.name + '…' });
     const r = await adapter.dropCourse(c);
@@ -828,14 +917,14 @@ NX.promoteDraft = async function (idx) {
     if (r.ok) okCount++; else failures.push('调志愿 ' + adj.course.name + ': ' + r.msg);
     await pause();
   }
-  for (const c of diff.toSubmit) {
+  for (const c of submitAfterDrop) {
     NX.showXkResult({ ok: true, msg: '正在选课：' + c.name + '…' });
     const r = await adapter.selectCourse(c, c.selectedRank);
     if (r.ok) okCount++; else failures.push('选课 ' + c.name + ': ' + r.msg);
     await pause();
   }
 
-  await NX.refreshSelected?.({ forceFallbackSync: true });
+  await NX.refreshSelected?.({ forceFallbackSync: true, bypassCache: true });
   if (failures.length) {
     NX.showXkResult({ ok: false, msg: '部分完成（成功 ' + okCount + ' 项，失败 ' + failures.length + ' 项）：' + failures[0] });
     return { ok: false, okCount, failures };
@@ -856,12 +945,13 @@ NX.refreshSelected = async function (opts = {}) {
     if (opts.forceFallbackSync && (!NX.state.enabledCategories || NX.state.enabledCategories[cat] !== false)) {
       const cacheKey = NX.state.batchCode + ':' + NX.state.campusId + ':' + cat;
       const loadedAt = NX.state.categoryLoadedAt?.[cacheKey] || 0;
-      const catRows = (Date.now() - loadedAt < 5000 && Array.isArray(NX.state.categoryCache?.[cacheKey]))
+      const useCache = !opts.bypassCache && (Date.now() - loadedAt < 5000) && Array.isArray(NX.state.categoryCache?.[cacheKey]);
+      const catRows = useCache
         ? NX.state.categoryCache[cacheKey]
         : await adapter.fetchCategory(cat, { campusId: NX.state.campusId }).catch(() => null);
       if (Array.isArray(catRows)) {
         NX.state.categoryCache[cacheKey] = catRows;
-        if (Date.now() - loadedAt >= 5000) NX.state.categoryLoadedAt[cacheKey] = Date.now();
+        if (!useCache) NX.state.categoryLoadedAt[cacheKey] = Date.now();
         NX.mergeCoursesIntoPool(catRows);
         for (const r of catRows) {
           if (r.selected) selected.push(r);
@@ -1107,7 +1197,7 @@ NX.pinCourseForCheck = async function (courseOrId) {
     lastChecked: 0,
     lastMsg: '待手动查询',
   });
-  await NX.store.set('pinnedCourses', NX.state.pinnedCourses);
+  await NX.saveScoped('pinnedCourses', NX.state.pinnedCourses);
   NX.addManualCheckLog('已加入关注清单：' + course.name + '（' + course.teacher + '）');
   NX.renderPinnedPanel?.();
   NX.filterCourses?.();
@@ -1118,7 +1208,7 @@ NX.pinCourseForCheck = async function (courseOrId) {
 
 NX.unpinCourse = async function (id) {
   NX.state.pinnedCourses = NX.state.pinnedCourses.filter(w => w.id !== id);
-  await NX.store.set('pinnedCourses', NX.state.pinnedCourses);
+  await NX.saveScoped('pinnedCourses', NX.state.pinnedCourses);
   NX.renderPinnedPanel?.();
   NX.filterCourses?.();
   NX.updateStudioStats?.();
@@ -1191,7 +1281,7 @@ NX.manualRefreshPinned = async function (opts = {}) {
       }
       await new Promise(r => setTimeout(r, 800));
     }
-    await NX.store.set('pinnedCourses', NX.state.pinnedCourses);
+    await NX.saveScoped('pinnedCourses', NX.state.pinnedCourses);
     NX.renderPinnedPanel?.();
     NX.filterCourses?.();
     NX.showXkResult({
@@ -1220,7 +1310,7 @@ NX.addManualEvent = async function (evt) {
   const id = 'manual-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
   const entry = { id, name, day, begin, end, weekText: String(evt?.weekText || '').trim(), manual: true, credits: 0 };
   NX.state.manualEvents.push(entry);
-  await NX.store.set('manualEvents', NX.state.manualEvents);
+  await NX.saveScoped('manualEvents', NX.state.manualEvents);
   NX.invalidatePreview();
   NX.renderPreviewTT?.(NX.getPreviewCourses());
   NX.renderStageCart?.();
@@ -1233,7 +1323,7 @@ NX.removeManualEvent = async function (id) {
   if (idx < 0) return;
   const name = NX.state.manualEvents[idx].name;
   NX.state.manualEvents.splice(idx, 1);
-  await NX.store.set('manualEvents', NX.state.manualEvents);
+  await NX.saveScoped('manualEvents', NX.state.manualEvents);
   NX.invalidatePreview();
   NX.renderPreviewTT?.(NX.getPreviewCourses());
   NX.renderStageCart?.();
@@ -1257,6 +1347,99 @@ NX.showXkResult = function (res) {
   toast.style.display = 'block';
   clearTimeout(_toastTimer);
   _toastTimer = setTimeout(() => { toast.style.display = 'none'; }, res?.ok ? 3200 : 4800);
+};
+
+NX.confirmModal = function (opts = {}) {
+  const $ = NX.state?.$;
+  const mask = $?.('xjtucourses-modal');
+  const titleEl = $?.('xjtucourses-modal-title');
+  const bodyEl = $?.('xjtucourses-modal-body');
+  if (!mask || !titleEl || !bodyEl) {
+    const ok = typeof window !== 'undefined' && typeof window.confirm === 'function'
+      ? window.confirm((opts.title ? opts.title + '\n\n' : '') + (opts.message || ''))
+      : true;
+    return Promise.resolve(ok);
+  }
+  titleEl.textContent = opts.title || '确认操作';
+  bodyEl.innerHTML =
+    '<div style="font-size:13px;color:var(--nx-ink);line-height:1.65;white-space:pre-line;margin-bottom:16px">' + NX.esc(opts.message || '') + '</div>' +
+    '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">' +
+      '<button type="button" class="nx-stage-btn" id="nx-cfm-cancel">' + NX.esc(opts.cancelText || '取消') + '</button>' +
+      (opts.extraText ? '<button type="button" class="nx-stage-btn" id="nx-cfm-extra">' + NX.esc(opts.extraText) + '</button>' : '') +
+      '<button type="button" class="nx-stage-btn is-primary" id="nx-cfm-ok"' +
+        (opts.danger ? ' style="background:var(--nx-red);border-color:var(--nx-red);color:#fff"' : '') + '>' +
+        NX.esc(opts.okText || '确认') +
+      '</button>' +
+    '</div>';
+  mask.classList.add('show');
+  return new Promise(resolve => {
+    let settled = false;
+    const closeBtn = $('xjtucourses-modal-close');
+    const prevClose = closeBtn?.onclick;
+    const prevMask = mask.onclick;
+    const done = val => {
+      if (settled) return;
+      settled = true;
+      mask.classList.remove('show');
+      if (closeBtn) closeBtn.onclick = prevClose || (() => mask.classList.remove('show'));
+      mask.onclick = prevMask || (e => { if (e.target === mask) mask.classList.remove('show'); });
+      resolve(val);
+    };
+    const okBtn = $('nx-cfm-ok');
+    const cancelBtn = $('nx-cfm-cancel');
+    const extraBtn = $('nx-cfm-extra');
+    if (okBtn) okBtn.onclick = () => done(opts.extraText ? 'ok' : true);
+    if (extraBtn) extraBtn.onclick = () => done('extra');
+    if (cancelBtn) cancelBtn.onclick = () => done(opts.extraText ? 'cancel' : false);
+    if (closeBtn) closeBtn.onclick = () => done(opts.extraText ? 'cancel' : false);
+    mask.onclick = e => { if (e.target === mask) done(opts.extraText ? 'cancel' : false); };
+  });
+};
+
+NX.promptModal = function (opts = {}) {
+  const $ = NX.state?.$;
+  const mask = $?.('xjtucourses-modal');
+  const titleEl = $?.('xjtucourses-modal-title');
+  const bodyEl = $?.('xjtucourses-modal-body');
+  if (!mask || !titleEl || !bodyEl) {
+    const val = typeof window !== 'undefined' && typeof window.prompt === 'function'
+      ? window.prompt((opts.title ? opts.title + '\n' : '') + (opts.message || ''), opts.defaultValue ?? '')
+      : null;
+    return Promise.resolve(val);
+  }
+  titleEl.textContent = opts.title || '请输入';
+  bodyEl.innerHTML =
+    '<div class="nx-manual-form">' +
+      (opts.message ? '<div style="font-size:12.5px;color:var(--nx-ink-soft);line-height:1.6;white-space:pre-line">' + NX.esc(opts.message) + '</div>' : '') +
+      '<input type="text" id="nx-prm-input" class="nx-inp" value="' + NX.esc(opts.defaultValue ?? '') + '" placeholder="' + NX.esc(opts.placeholder || '') + '">' +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px">' +
+        '<button type="button" class="nx-stage-btn" id="nx-prm-cancel">' + NX.esc(opts.cancelText || '取消') + '</button>' +
+        '<button type="button" class="nx-stage-btn is-primary" id="nx-prm-ok">' + NX.esc(opts.okText || '确定') + '</button>' +
+      '</div>' +
+    '</div>';
+  mask.classList.add('show');
+  const inp = $('nx-prm-input');
+  if (inp) { inp.focus(); inp.select?.(); }
+  return new Promise(resolve => {
+    let settled = false;
+    const closeBtn = $('xjtucourses-modal-close');
+    const prevClose = closeBtn?.onclick;
+    const prevMask = mask.onclick;
+    const done = val => {
+      if (settled) return;
+      settled = true;
+      mask.classList.remove('show');
+      if (closeBtn) closeBtn.onclick = prevClose || (() => mask.classList.remove('show'));
+      mask.onclick = prevMask || (e => { if (e.target === mask) mask.classList.remove('show'); });
+      resolve(val);
+    };
+    const submit = () => done(inp ? inp.value : '');
+    if ($('nx-prm-ok')) $('nx-prm-ok').onclick = submit;
+    if ($('nx-prm-cancel')) $('nx-prm-cancel').onclick = () => done(null);
+    if (closeBtn) closeBtn.onclick = () => done(null);
+    mask.onclick = e => { if (e.target === mask) done(null); };
+    if (inp) inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); submit(); } };
+  });
 };
 
 NX.confirmDrop = function (course) {

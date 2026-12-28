@@ -1,5 +1,35 @@
 # 更新历史 (Changelog)
 
+## v1.1.0 (2026-12-28)
+
+**全面工程审计修复与稳定性加固版（Chrome / Edge / Firefox 真正双端可用）**：
+
+### 1. 硬 Bug 修复
+- **真正修复 Firefox MV3 兼容**：重构 `popup.js` 与 `src/config.js` 的 `NX.store` / `NX.sendRuntimeMessage`，区分 Firefox `browser.*` 纯 Promise API（不传回调参数）与 Chrome/Edge 回调 API，彻底修复 Firefox 弹窗报错与本地存储崩溃；`scripts/pack.cjs` 同步为 Firefox `.xpi` 自动转换 `background.scripts` 并保留 `gecko`，为 Chrome/Edge `.zip` 保留 `background.service_worker` 并剥离 `gecko`。
+- **修复顶栏切换选课轮次自动弹回原轮次**：`NX.launch(overrideOpts)` 优先保留用户显式切换的轮次与校区，不再被 `sessionStorage` 中的旧值覆盖回滚；顶栏切换校区同步联动左侧校区筛选。
+- **修复退选/选课/草稿差量提交状态隐患**：
+  - `adapters/xjtu/client.js` 中 `dropCourse` 不再丢弃 `studentstatus.do` 返回的 `code === '-1'` 明确拒绝结果；
+  - 延长选退课队列轮询窗口（选课 12×700ms / 退选 8×600ms），队列超时或网络异常不再误报成功而是返回 `uncertain` 并触发强制刷新核对；5 个志愿全被占用（`usable.length === 0`）时严格拦截不再退化放行；
+  - `promoteDraft` 改走带预选 `XGXK` 补齐的 `refreshSelected`，前置过滤 `canDelete === false` 禁退课程；正选/补退选阶段将无冲突新选排在退选之前降低丢课风险，全部确认/输入交互替换为统一 Shadow DOM 弹窗。
+- **修复翻页后展开课程“原地消失”**：`src/render.js` 在同列表上下文重绘（展开/收起分组、组内过滤、暂存、收藏）时保留当前 `_renderCursor` 与滚动位置；`jumpToCourse` 在目标课已在当前列表中时不再粗暴清空搜索词与筛选；志愿下拉框改用悬浮预取 + 原位更新 `<option>` 属性，消除 Windows 下弹出闪关问题。
+
+### 2. MV3 AI 跨域代理、概率校正与解析导出升级
+- **MV3 Background AI 代理与按需单域名授权**：新增轻量 `background.js` 与 `options.html/js`，在用户主动授权单个 AI 域名后由后台代理发请求，彻底支持国内中转站、Azure OpenAI、自建 OneAPI/vLLM 与本地 Ollama；`src/ai.js` 新增 60s 超时与取消按钮、候选池超限截断提示，以及覆盖非空暂存箱前的三选一确认弹窗。
+- **志愿优化器与概率算法校正**：`src/probability.js` 接入 `sharedVolunteerCategories`（让校选通识 `XGXK` 全分类共享 1–5 志愿约束求解，不再把多门不同通识全推第 1 志愿）；浏览未选课程时分母计入申请人自身 `+1`（满容 30/30 或 1/1 不再误标 100% 稳中）；仅公开第 1 志愿人数时隐藏伪精确的 `0.01%` 联合百分比，改为诚实的风险区间提示。
+- **分页可取消 + 截断提示 + 服务端关键词检索**：分类拉取接入 `AbortController`（切标签立即终止旧队列）与实时页数进度显示，单次分页上限提升至 25 页（1250 班），超限时提示并支持一键向教务服务端发起关键词直连检索。
+- **周次解析与 PNG / `.ics` 导出修补**：`parseWeekSet` 改为按段分别解析单双周（修复 `1-8周(单),9-16周` 与 `1-4周(单),6-12周(双)` 误滤，避免教室数字误当周次），放宽节次上限至 14 节；`.ics` 改按 RFC 5545 §3.1 标准的 UTF-8 75 字节折行、新增非周一日期校验与一键对齐、新增可选 `VALARM` 课前提醒；PNG 导出防标题与右上角校区图例重叠并标注跨校区预警总数。
+
+### 3. 数据隔离、隐私口径与工程卫生
+- **跨学期 / 多账号隔离 & 统一扩展存储**：`stageCart`、`savedDrafts`、`pinnedCourses`、`manualEvents`、`favorites`、`volunteerLocks` 全面按「学号 FNV-1a 哈希 + 轮次」隔离（自动迁移 v1.0.x 旧数据）；将原散落在教务域名 `window.localStorage` 的 4 项界面偏好统一迁入 `chrome.storage.local` 并清理原键。
+- **隐私政策与更新检查诚实对齐**：`PRIVACY.md` 明确披露 GitHub Releases 匿名版本检查与单域名 `optional_host_permissions` 用途；`src/update.js` 在断网或 GitHub API 403 限流时如实报错，不再误提示「已是最新」；课表冲突红框按「课程 ID + 冲突时段」精准标红；`scheduleRanges()` 增加 `WeakMap` 缓存；正式版关闭诊断时零脱敏缓存开销；收紧 `popup.js` 对 WebVPN 非选课页面的状态提示并同步清理 `docs/ARCHITECTURE.md` 过期描述。
+
+## v1.0.1 (2026-12-28)
+
+**Edge / Chrome 扩展商店合规与发布门面精修版**：
+- **双端精准打包（Chrome/Edge vs Firefox）**：`scripts/pack.cjs` 为 Chrome/Edge（`-chrome.zip`）自动剥离 Firefox 专有 `browser_specific_settings`（`gecko`）节点，仅在 Firefox（`-firefox.xpi`）中保留，避免 Edge Partner Center 校验警告。
+- **极致最小权限收紧**：移除 `manifest.json` 中未通过 `chrome.permissions.request()` 实际调用的 `optional_host_permissions: ["https://*/*"]`，权限收敛至仅 `activeTab`、`storage` 与西交选课域名（AI 功能直连支持 CORS 的自定义端点）。
+- **仓库与 README 首屏精简**：清理开发期遗留的内部联调指令文档 `docs/AGENT_TEST_PROMPT.md`，精简 `README.md` 顶部状态说明并将 3 张界面预览图前置至首屏。
+
 ## v1.0.0 (2026-12-28)
 
 **预选期正式版（基于真实 `xkfw.xjtu.edu.cn` 第一阶段预选全链路实测闭环）**：

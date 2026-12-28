@@ -55,6 +55,7 @@ var NX = (typeof window !== 'undefined' ? (window.NX = window.NX || {}) : (globa
     // 课表时间解析
     parseWeekSet: X.parseWeekSet,
     parseSchedule: X.parseSchedule,
+    scheduleSig: X.scheduleSig,
     getPeriodTicks: X.getPeriodTicks,
     normalizeCourse: X.normalizeCourse,
     parseCatalogResponse: X.parseCatalogResponse,

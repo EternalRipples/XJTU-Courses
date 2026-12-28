@@ -46,6 +46,8 @@ test('Safety policy: no background auto-polling or auto-grab/auto-select exists 
     ...fs.readdirSync(path.join(ROOT, 'adapters/xjtu')).filter(f => f.endsWith('.js')).map(f => path.join('adapters/xjtu', f)),
     'content.js',
     'popup.js',
+    'background.js',
+    'options.js',
   ];
   for (const rel of prodFiles) {
     const norm = rel.replace(/\\/g, '/');

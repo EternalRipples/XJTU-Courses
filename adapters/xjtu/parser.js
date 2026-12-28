@@ -44,6 +44,7 @@ NX._xjtu.readSession = function (storage) {
     batchCode: '',
     batchName: '',
     batchType: '',
+    isMajor: '1',
     enabledCategories: null,
     activeCategory: 'TJKC',
   };
@@ -81,6 +82,9 @@ NX._xjtu.readSession = function (storage) {
     }
 
     out.campusId = String(curCampus.code || stu.campus || '1').trim() || '1';
+    if (stu.isMajor !== undefined && stu.isMajor !== null && String(stu.isMajor).trim() !== '') {
+      out.isMajor = String(stu.isMajor).trim();
+    }
     const batchSrc = stu.electiveBatch || curBatch || {};
     out.batchCode = String(batchSrc.code || curBatch.code || '').trim();
     out.batchName = String(batchSrc.name || curBatch.name || '').trim();
@@ -96,6 +100,7 @@ NX._xjtu.readSession = function (storage) {
 };
 
 // ─── XJTU Time & Week Parsing ─────────────────────────────────
+// 按段分别解析单双周（兼容 "1-8周(单),9-16周"、"1-4周(单),6-12周(双)"、"1-3,10-11周" 等复合格式）
 NX._xjtu.parseWeekSet = function (text) {
   const s = String(text || '')
     .replace(/（/g, '(')
@@ -104,40 +109,57 @@ NX._xjtu.parseWeekSet = function (text) {
     .trim();
   if (!s) return null;
 
-  const isOdd = /\(单\)|单周/.test(s);
-  const isEven = /\(双\)|双周/.test(s);
-  const weeks = new Set();
-
   const cleaned = s
     .replace(/星期[一二三四五六日天1-7]/g, ' ')
     .replace(/周[一二三四五六日天]/g, ' ')
+    .replace(/第?\d+\s*节\s*-\s*第?\d+\s*节/g, ' ')
     .replace(/第?\d+\s*-\s*\d+\s*节/g, ' ')
     .replace(/第?\d+\s*节/g, ' ')
     .replace(/\d{1,2}:\d{2}/g, ' ');
 
-  const weekChunks = cleaned.match(/(?:第?\s*\d+(?:\s*-\s*\d+)?(?:\s*[,、]\s*\d+(?:\s*-\s*\d+)?)*)\s*周?/g);
-  if (weekChunks) {
-    for (const chunk of weekChunks) {
-      const re = /(\d+)(?:\s*-\s*(\d+))?/g;
-      let m;
-      while ((m = re.exec(chunk)) !== null) {
-        const a = parseInt(m[1], 10);
-        const b = m[2] ? parseInt(m[2], 10) : a;
-        if (a >= 1 && a <= 30 && b >= a && b <= 30) {
-          for (let w = a; w <= b; w++) {
-            if (isOdd && w % 2 === 0) continue;
-            if (isEven && w % 2 === 1) continue;
-            weeks.add(w);
-          }
+  const weeks = new Set();
+  const addRangeChunk = (numExpr, parity) => {
+    const isOdd = parity === '单';
+    const isEven = parity === '双';
+    const re = /(\d+)(?:\s*-\s*(\d+))?/g;
+    let m;
+    while ((m = re.exec(numExpr)) !== null) {
+      const a = parseInt(m[1], 10);
+      const b = m[2] ? parseInt(m[2], 10) : a;
+      if (a >= 1 && a <= 30 && b >= a && b <= 30) {
+        for (let w = a; w <= b; w++) {
+          if (isOdd && w % 2 === 0) continue;
+          if (isEven && w % 2 === 1) continue;
+          weeks.add(w);
         }
       }
     }
+  };
+
+  // 1. 优先严格匹配带「周」字的片段，避免误将教室号/杂项数字当成周次（兼容 1-8周(单) / 1-8(单)周 / 1-8单周）
+  const explicitRe = /((?:第?\s*\d+(?:\s*-\s*\d+)?(?:\s*[,、]\s*\d+(?:\s*-\s*\d+)?)*))\s*(?:\(?(单|双)\)?\s*周|周(?:\s*(?:\((单|双)\)|(单|双)))?)/g;
+  let match;
+  while ((match = explicitRe.exec(cleaned)) !== null) {
+    const parity = match[2] || match[3] || match[4] || '';
+    addRangeChunk(match[1], parity);
   }
+
+  // 2. 纯周次简写（如手动输入的 "1-16"、"1-8(单),9-16"）仅当整串不含其他文字时兜底解析
+  if (weeks.size === 0 && /^[\d\s,\-、()单双第]+$/.test(cleaned.trim())) {
+    const bareRe = /((?:第?\s*\d+(?:\s*-\s*\d+)?(?:\s*[,、]\s*\d+(?:\s*-\s*\d+)?)*))(?:\s*(?:\((单|双)\)|(单|双)))?/g;
+    while ((match = bareRe.exec(cleaned)) !== null) {
+      addRangeChunk(match[1], match[2] || match[3] || '');
+    }
+  }
+
   if (weeks.size > 0) return weeks;
-  if (isOdd || isEven) {
+
+  const hasOdd = /\(单\)|单周/.test(cleaned);
+  const hasEven = /\(双\)|双周/.test(cleaned);
+  if (hasOdd !== hasEven) {
     for (let w = 1; w <= 16; w++) {
-      if (isOdd && w % 2 === 1) weeks.add(w);
-      if (isEven && w % 2 === 0) weeks.add(w);
+      if (hasOdd && w % 2 === 1) weeks.add(w);
+      if (hasEven && w % 2 === 0) weeks.add(w);
     }
     return weeks;
   }
@@ -217,6 +239,12 @@ NX._xjtu.formatTeachingTimeList = function (list) {
   return { timeText: times.join('; '), location: places.join(', ') };
 };
 
+NX._xjtu.scheduleSig = function (course) {
+  const m = course?._adapterMeta;
+  if (!m) return '';
+  return (m.teachingPlace || '') + '|' + (Array.isArray(m.teachingTimeList) ? m.teachingTimeList.length : '');
+};
+
 /**
  * 解析标准课程对象在指定作息（winter/summer）下的标准时间段数组 StandardScheduleSlot[]
  */
@@ -276,7 +304,7 @@ NX._xjtu.parseSchedule = function (course, season) {
         const bSec = parseInt(m[2], 10);
         const endRaw = m[3] || m[4];
         const eSec = endRaw ? parseInt(endRaw, 10) : bSec;
-        if (day >= 1 && day <= 7 && bSec >= 1 && eSec >= bSec && eSec <= 12) {
+        if (day >= 1 && day <= 7 && bSec >= 1 && eSec >= bSec && eSec <= 14) {
           const [begin, end] = NX._xjtu.getPeriodRange(bSec, eSec, curSeason);
           const before = seg.slice(0, m.index).trim();
           const after = seg.slice(m.index + m[0].length).trim();

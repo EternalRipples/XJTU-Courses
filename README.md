@@ -4,7 +4,7 @@
 
 # XJTU Courses
 
-**v1.0.0 · 西安交通大学本科生选课增强、中签概率参考与可视化排课工作台**
+**v1.1.0 · 西安交通大学本科生选课增强、中签概率参考与可视化排课工作台**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-005bac.svg)](LICENSE)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-147a4b.svg)](manifest.json)
@@ -13,33 +13,19 @@
 
 [快速安装](#三步快速安装chrome--edge--firefox) · [功能一览](#原生页面-vs-xjtu-courses-功能对照) · [隐私与安全 FAQ](#隐私权限与安全-faq) · [项目来源与致谢](#项目来源参考内容与致谢) · [参与维护与贡献](#欢迎更多大佬参与维护与共建)
 
-[隐私政策 (PRIVACY)](PRIVACY.md) · [接口实测核查清单](docs/API_AUDIT.md) · [功能详解](docs/FEATURES.md) · [架构设计](docs/ARCHITECTURE.md) · [第三方许可说明](THIRD_PARTY_NOTICES.md)
+[隐私政策 (PRIVACY)](PRIVACY.md) · [接口核查清单](docs/API_AUDIT.md) · [功能详解](docs/FEATURES.md) · [架构设计](docs/ARCHITECTURE.md) · [第三方致谢](THIRD_PARTY_NOTICES.md)
 
 </div>
 
 > [!NOTE]
-> **当前版本状态（v1.0.0 · 第一阶段预选已真机实测闭环）**：
-> 本扩展已在真实西安交通大学本科生选课系统（`https://xkfw.xjtu.edu.cn`，校内外含手机流量均可公网直连）完成**第一阶段预选全链路实测验证**：
-> - ✅ **工作台内直接选课 / 退选**：自动校验可选志愿档位（`course/volunteer.do`）→ 提交志愿 / 二次确认退选（`volunteer.do` / `deleteVolunteer.do` + `canDelete` 禁退保护）→ `studentstatus.do` 队列落库确认，**课表与已选状态即时同步**；
-> - ✅ **已选公选课自动同步 & 共用志愿队列提示**：自动补齐预选期未由 `courseResult.do` 返回的校选通识已选记录，并在通识页顶部与下拉框明确标出共用第 1–5 志愿的占用课程；
-> - ✅ **同课多志愿去重 & 主志愿清爽课表**：同一门课填报多个平行志愿时，学分自动按课程号去重、同课平行班互不误报冲突，课表支持一键切换 **「主志愿 / 全部志愿」**；
-> - ✅ **精确第一志愿中签率参考**：基于教务系统公开的「第一志愿人数」，展示 `1志已报 X/Y` / `1志超容`，第 1 志愿精确计算中签比例，1 志超容时 2–5 志愿标 `0%`，未超容时 2–5 志愿给出清晰风险参考；
-> - 🔒 **安全与风控底线**：无原生原地改志愿接口时默认硬锁组合先退后选，全库零后台自动轮询、零自动抢课，任何时刻按 `Esc` 一键无损回到西交原生选课页；
-> - ⏳ 第二/三轮正选（`typeCode="02"`）、实验课（`testCourse.do`）与 WebVPN 场景尚待对应轮次开放后进一步真机复测与完善。
-
----
-
-## 为什么做 XJTU Courses？
-
-在多轮选课、平行班比选与多校区排课场景下，原生选课页面往往需要频繁切页对照课表、肉眼核对单双周冲突、自行估算兴庆/雁塔/曲江/创新港跨校区赶课时间，同一门课多个教学班平铺展示时也较难快速筛选，且不易并行维护多套排课方案。
-
-**XJTU Courses** 以 **Shadow DOM 零侵入** 方式在原生选课页之上叠加一层双栏可视化排课工作台：左侧高效检索与比班，右侧实时联动周课表、冲突检测与志愿参考。所有排课草稿与课表导出均在浏览器本地完成，不改动原页面任何结构，随时可按 `Esc` 无损退回原系统。
-
----
+> **v1.1.0 · 第一阶段预选真机实测闭环 + 深度代码审计全面加固**（`https://xkfw.xjtu.edu.cn`，校内外含流量直连）：
+> - ✅ **直接选退课 & 双端真兼容**：支持工作台内填报志愿 / 二次确认退选，修复 Firefox Promise API 兼容、切轮次保持、退课拒绝回传、翻页展开防消失与公选课共用志愿优化；
+> - ✅ **多志愿去重 & 精确 1 志中签率**：同课多志愿去重算学分、精准按「课程+冲突时段」标红，支持「主志愿 / 全部志愿」课表切换、含本人 `+1` 的精确 1 志中签率与 RFC 5545 标准 `.ics`/PNG 导出；
+> - 🔒 **纯本地隔离 & 按需单域 AI 代理**：全量数据统一存于 `storage.local` 并按学号哈希 + 轮次隔离、零自动抢课/轮询、按 `Esc` 随时无损回原页；二/三轮正选、实验课（`testCourse.do`）与 WebVPN 待后续轮次进一步复测。
 
 ## 界面预览（1280×800 · 本地模拟数据）
 
-> 以下 3 张 `1280×800` PNG 界面预览图均基于项目内置的本地模拟服务器（`scripts/mock-server.cjs`）渲染生成，仅用于展示交互布局与视觉效果，**不含任何真实学生或教务隐私信息**。
+> 以下 3 张预览图均基于内置模拟服务器（`scripts/mock-server.cjs`）渲染生成，**不含任何真实教务或个人隐私数据**。
 
 | 浅色主题 · 双栏周课表、按课程折叠分组、四校区色标与跨校区通勤预警 |
 | :---: |
@@ -48,6 +34,14 @@
 | 深色主题 · 第一轮预选五志愿中签参考与志愿优化 | 暂存箱方案、通识板块学分统计与多草稿管理 |
 | :---: | :---: |
 | ![深色主题预选志愿优化（本地模拟数据预览）](docs/screenshots/workbench-dark-preselect.png) | ![暂存箱与多草稿管理（本地模拟数据预览）](docs/screenshots/workbench-stage-drafts.png) |
+
+---
+
+## 为什么做 XJTU Courses？
+
+在多轮选课、平行班比选与多校区排课场景下，原生选课页面往往需要频繁切页对照课表、肉眼核对单双周冲突、自行估算兴庆/雁塔/曲江/创新港跨校区赶课时间，同一门课多个教学班平铺展示时也较难快速筛选，且不易并行维护多套排课方案。
+
+**XJTU Courses** 以 **Shadow DOM 零侵入** 方式在原生选课页之上叠加一层双栏可视化排课工作台：左侧高效检索与比班，右侧实时联动周课表、冲突检测与志愿参考。所有排课草稿与课表导出均在浏览器本地完成，不改动原页面任何结构，随时可按 `Esc` 无损退回原系统。
 
 ---
 
@@ -107,8 +101,8 @@
 <details>
 <summary><b>Q3：AI 助手的 API Key 安全吗？扩展申请了哪些权限？</b></summary>
 
-- **AI Key 仅存本机**：API 地址与 Key 仅保存在本机浏览器的 `storage.local` 中，仅在您主动点击 AI 按钮时由浏览器直接发往您自行填写的接口，不经任何第三方中转。
-- **最小权限声明（Manifest V3）**：仅申请 `activeTab` 与 `storage`，`host_permissions` 严格限定于 `xkfw.xjtu.edu.cn` 与 `webvpn.xjtu.edu.cn`，AI 自定义域名仅作为 `optional_host_permissions` 声明。
+- **AI Key 仅存本机，支持按需单域名代理**：API 地址与 Key 仅保存在本机浏览器的 `storage.local` 中；支持 CORS 的官方接口零授权直连，使用国内中转站、Azure OpenAI、自建 OneAPI/vLLM 或本地 Ollama 时，可在扩展设置页按需授权**仅该单个域名**走 `background.js` 代理并随时一键撤销。
+- **最小权限（Manifest V3）**：基础权限仅 `activeTab`、`storage` 与西交选课域名；`optional_host_permissions` 安装时不授予任何权限，仅在用户手动点击授权单个 AI 域名时申请；所有偏好与草稿均存于扩展 `storage.local`（按学号哈希 + 轮次隔离，不写页面 `localStorage`）；检查更新仅向 GitHub Releases 公开接口发匿名只读 GET。
 </details>
 
 ---
@@ -135,7 +129,9 @@ npm run pack
 
 ```text
 xjtu-courses/
-├── manifest.json                 # Manifest V3 最小权限扩展清单
+├── manifest.json                 # Manifest V3 最小权限扩展清单（打包时自动分端适配 Chrome/Edge 与 Firefox）
+├── background.js                 # MV3 后台代理（仅为经单域名显式授权的 AI 接口绕过页面 CORS）
+├── options.html / options.js     # AI 接口单域名按需授权与一键撤销页
 ├── PRIVACY.md                    # 隐私政策声明（适用于商店上架）
 ├── adapters/xjtu/                # 【西交教务适配层】全部西交接口、字段映射、校区色标与冬夏作息
 │   ├── constants.js              # 域名/WebVPN 探测、六大分类、四校区色标与通勤阈值、作息表

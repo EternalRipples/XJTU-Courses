@@ -90,26 +90,29 @@ NX.buildAiRequest = function (opts) {
   const temperature = typeof opts.temperature === 'number' ? opts.temperature : 0.3;
 
   if (fmt === 'responses') {
+    const headers = { 'Content-Type': 'application/json' };
+    if (token) headers['Authorization'] = 'Bearer ' + token;
     return {
       url,
       init: {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+        headers,
         body: JSON.stringify({ model, instructions: systemPrompt, input: userPrompt, temperature }),
       },
     };
   }
   if (fmt === 'anthropic_messages') {
+    const headers = {
+      'Content-Type': 'application/json',
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true',
+    };
+    if (token) headers['x-api-key'] = token;
     return {
       url,
       init: {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': token,
-          'anthropic-version': '2023-06-01',
-          'anthropic-dangerous-direct-browser-access': 'true',
-        },
+        headers,
         body: JSON.stringify({
           model, max_tokens: 4096, temperature, system: systemPrompt,
           messages: [{ role: 'user', content: userPrompt }],
@@ -117,11 +120,13 @@ NX.buildAiRequest = function (opts) {
       },
     };
   }
+  const headers = { 'Content-Type': 'application/json' };
+  if (token) headers['Authorization'] = 'Bearer ' + token;
   return {
     url,
     init: {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + token },
+      headers,
       body: JSON.stringify({
         model,
         messages: [{ role: 'system', content: systemPrompt }, { role: 'user', content: userPrompt }],
@@ -202,6 +207,7 @@ NX.syncAiConfigUi = function () {
   if (!$) return;
   const apiEl = $('xjtucourses-api'), fmtEl = $('xjtucourses-ai-format'), modeEl = $('xjtucourses-ai-url-mode');
   const modelEl = $('xjtucourses-model'), prevEl = $('xjtucourses-ai-url-preview');
+  const authBtn = $('xjtucourses-ai-auth-btn');
   const fmt = NX.normAiFormat(fmtEl?.value), mode = NX.normAiUrlMode(modeEl?.value);
   const meta = NX.AI_FORMATS[fmt];
 
@@ -211,16 +217,44 @@ NX.syncAiConfigUi = function () {
       ? '模型名称（如 claude-sonnet-4-5、claude-3-7-sonnet-latest）'
       : '模型名称（如 gpt-4o-mini、deepseek-chat、qwen-plus）';
   }
+  const raw = (apiEl?.value || '').trim();
+  const resolved = raw ? NX.resolveAiEndpoint(raw, fmt, mode) : '';
   if (prevEl) {
-    const raw = (apiEl?.value || '').trim();
     if (!raw) {
       prevEl.textContent = mode === 'exact'
         ? '完整地址模式：按输入的完整 URL 原样发送，不自动追加路径'
         : '自动补全模式：将按协议自动补齐 ' + meta.suffix + '（裸域名自动补 /v1）';
     } else {
-      prevEl.textContent = (mode === 'exact' ? '原样请求：' : '实际请求：') + NX.resolveAiEndpoint(raw, fmt, mode);
+      prevEl.textContent = (mode === 'exact' ? '原样请求：' : '实际请求：') + resolved;
     }
   }
+  if (authBtn) {
+    const hasExtMsg = Boolean(NX.browser?.runtime?.sendMessage);
+    authBtn.style.display = (hasExtMsg && resolved) ? '' : 'none';
+    if (hasExtMsg && resolved && NX.sendRuntimeMessage) {
+      NX.sendRuntimeMessage({ action: 'xjtucourses-check-ai-permission', url: resolved })
+        .then(res => {
+          if (!authBtn.isConnected) return;
+          if (res?.granted) {
+            authBtn.textContent = '✓ 已授权后台跨域代理';
+            authBtn.classList.add('is-open');
+          } else {
+            authBtn.textContent = '授权该域名（支持中转站/Ollama）';
+            authBtn.classList.remove('is-open');
+          }
+        })
+        .catch(() => {});
+    }
+  }
+};
+
+NX.openAiOriginAuth = function (rawUrl) {
+  const cfg = NX.readAiConfig();
+  const target = rawUrl || NX.resolveAiEndpoint(cfg.api, cfg.apiFormat, cfg.apiUrlMode) || cfg.api;
+  if (NX.sendRuntimeMessage) {
+    return NX.sendRuntimeMessage({ action: 'xjtucourses-open-ai-auth', url: target }).catch(() => null);
+  }
+  return Promise.resolve(null);
 };
 
 NX.saveAiConfig = function () {
@@ -232,6 +266,82 @@ NX.saveAiConfig = function () {
   });
 };
 
+NX._activeAiRequest = null;
+
+NX.cancelActiveAiRequest = function () {
+  const cur = NX._activeAiRequest;
+  if (!cur) return;
+  cur.cancelled = true;
+  try { cur.ctrl?.abort(); } catch (e) {}
+  if (cur.requestId && NX.sendRuntimeMessage) {
+    NX.sendRuntimeMessage({ action: 'xjtucourses-ai-abort', requestId: cur.requestId }).catch(() => {});
+  }
+};
+
+NX._fetchViaBackgroundOrDirect = async function (url, init, opts = {}) {
+  const timeoutMs = Math.max(5000, Math.min(180000, Number(opts.timeoutMs) || 60000));
+  const requestId = opts.requestId || ('ai_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7));
+  const hasProxy = Boolean(NX.browser?.runtime?.sendMessage && NX.sendRuntimeMessage);
+
+  // 若用户已为该域名授予后台代理权限，优先走 MV3 Background Proxy（彻底避开页面 CORS 与混合内容限制）
+  let originGranted = false;
+  if (hasProxy) {
+    const perm = await NX.sendRuntimeMessage({ action: 'xjtucourses-check-ai-permission', url }).catch(() => null);
+    originGranted = Boolean(perm?.granted);
+  }
+
+  if (hasProxy && originGranted) {
+    const res = await NX.sendRuntimeMessage({
+      action: 'xjtucourses-ai-proxy',
+      url,
+      init,
+      timeoutMs,
+      requestId,
+    });
+    if (!res) throw new Error('扩展后台代理无响应，请重新加载扩展后重试');
+    if (!res.ok) {
+      const err = new Error(res.error || '后台代理请求失败');
+      if (res.aborted) err.code = 'ABORTED';
+      if (res.timedOut) err.code = 'TIMEOUT';
+      if (res.needsPermission) { err.needsPermission = true; err.originPattern = res.originPattern; }
+      throw err;
+    }
+    return { status: res.status, ok: res.status >= 200 && res.status < 300, rawBody: res.body || '' };
+  }
+
+  // 未授权单域名时先尝试页面直连（支持 CORS 的官方接口零权限弹窗直通）
+  const ctrl = new AbortController();
+  let timedOut = false;
+  let abortedByParent = false;
+  const onParentAbort = () => { abortedByParent = true; ctrl.abort(); };
+  if (opts.signal) {
+    if (opts.signal.aborted) { abortedByParent = true; ctrl.abort(); }
+    else opts.signal.addEventListener('abort', onParentAbort, { once: true });
+  }
+  const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+  try {
+    const resp = await fetch(url, { ...init, signal: ctrl.signal });
+    const rawBody = await resp.text();
+    return { status: resp.status, ok: resp.ok, rawBody };
+  } catch (e) {
+    if (e?.name === 'AbortError') {
+      const err = new Error(abortedByParent ? '已取消本次 AI 请求' : ('AI 请求超时（超过 ' + Math.round(timeoutMs / 1000) + ' 秒），请检查网络或更换模型'));
+      err.code = abortedByParent ? 'ABORTED' : 'TIMEOUT';
+      throw err;
+    }
+    if (hasProxy) {
+      const err = new Error('页面直连失败（多为跨域 CORS 或本地 http://127.0.0.1 混合内容受限）。请点击下方「授权该 AI 域名」走扩展后台代理。');
+      err.needsPermission = true;
+      err.targetUrl = url;
+      throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    if (opts.signal) opts.signal.removeEventListener('abort', onParentAbort);
+  }
+};
+
 NX.requestAiJson = async function (opts) {
   const { url, init } = NX.buildAiRequest({
     api: opts.api, format: opts.apiFormat, urlMode: opts.apiUrlMode,
@@ -240,13 +350,16 @@ NX.requestAiJson = async function (opts) {
     temperature: opts.temperature ?? 0.3,
   });
   if (!url) throw new Error('API 地址无效');
-  const resp = await fetch(url, init);
-  const rawBody = await resp.text();
-  if (!resp.ok) {
+  const { status, ok, rawBody } = await NX._fetchViaBackgroundOrDirect(url, init, {
+    timeoutMs: opts.timeoutMs || 60000,
+    signal: opts.signal,
+    requestId: opts.requestId,
+  });
+  if (!ok) {
     let errDetail = '';
     try { const errObj = JSON.parse(rawBody); errDetail = errObj?.error?.message || errObj?.message || errObj?.detail || ''; }
     catch (e) { errDetail = rawBody.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(); }
-    throw new Error('API HTTP ' + resp.status + (errDetail ? '：' + errDetail.slice(0, 160) : ''));
+    throw new Error('API HTTP ' + status + (errDetail ? '：' + errDetail.slice(0, 160) : ''));
   }
   let data;
   try { data = JSON.parse(rawBody); } catch (e) { throw new Error('API 响应不是合法 JSON'); }
@@ -291,6 +404,29 @@ NX.aiOccupied = function (previewCourses) {
   return out;
 };
 
+NX._renderAiError = function (stEl, err, cfg) {
+  if (!stEl) return;
+  stEl.className = 'nx-st err';
+  const msg = err?.message || 'AI 请求失败';
+  if (err?.needsPermission) {
+    stEl.innerHTML = NX.esc(msg) +
+      ' <button type="button" class="nx-stage-btn is-primary" data-ai-auth="1" style="margin-top:6px;font-size:11.5px">授权该 AI 域名</button>';
+    const btn = stEl.querySelector('[data-ai-auth]');
+    if (btn) btn.onclick = () => NX.openAiOriginAuth(err.targetUrl || cfg?.api);
+  } else {
+    stEl.textContent = msg;
+  }
+};
+
+NX._isLocalAiUrl = function (rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    return u.hostname === '127.0.0.1' || u.hostname === 'localhost';
+  } catch (e) {
+    return false;
+  }
+};
+
 NX.aiSearch = async function () {
   const { esc, state, findPreviewConflicts, addToStage } = NX;
   const $ = state.$;
@@ -301,19 +437,30 @@ NX.aiSearch = async function () {
   const btn = $('xjtucourses-ai-search');
   const school = NX.adapter?.schoolName || '高校';
 
-  if (!cfg.api || !cfg.token) { st.className = 'nx-st err'; st.textContent = '请先填写 API 地址与 Token'; return; }
+  if (!cfg.api || (!cfg.token && !NX._isLocalAiUrl(cfg.api))) { st.className = 'nx-st err'; st.textContent = '请先填写 API 地址与 Token（本地 Ollama 可留空 Token）'; return; }
   if (!prompt) { st.className = 'nx-st err'; st.textContent = '请输入你想寻找的课程描述'; return; }
+  if (NX._activeAiRequest) { st.className = 'nx-st err'; st.textContent = '已有进行中的 AI 请求，请先等待或取消'; return; }
 
   NX.saveAiConfig();
+  const candidates = (state._lastFiltered && state._lastFiltered.length) ? state._lastFiltered : state.allCourses;
+  const AI_SEARCH_LIMIT = 160;
+  const truncated = candidates.length > AI_SEARCH_LIMIT;
+  const ctrl = new AbortController();
+  const requestId = 'aisearch_' + Date.now();
+  NX._activeAiRequest = { ctrl, requestId, cancelled: false };
+
   st.className = 'nx-st';
-  st.innerHTML = '<span class="nx-spin"></span> AI 正在检索推荐（' + esc(NX.AI_FORMATS[cfg.apiFormat].label) + '）…';
+  st.innerHTML = '<span class="nx-spin"></span> AI 正在检索推荐（' + esc(NX.AI_FORMATS[cfg.apiFormat].label) + '，发送 ' +
+    Math.min(candidates.length, AI_SEARCH_LIMIT) + '/' + candidates.length + ' 班）… ' +
+    '<button type="button" class="nx-stage-btn" id="nx-ai-cancel-cur" style="margin-left:6px;padding:2px 8px;font-size:11px">取消</button>';
+  const cancelBtn = $('nx-ai-cancel-cur');
+  if (cancelBtn) cancelBtn.onclick = () => NX.cancelActiveAiRequest();
   btn.disabled = true;
   results.innerHTML = '';
 
   try {
-    const candidates = (state._lastFiltered && state._lastFiltered.length) ? state._lastFiltered : state.allCourses;
     const occupied = NX.aiOccupied(NX.getPreviewCourses());
-    const payloadList = candidates.slice(0, 160).map(c => {
+    const payloadList = candidates.slice(0, AI_SEARCH_LIMIT).map(c => {
       const conf = findPreviewConflicts(c);
       return Object.assign(NX.aiCourseJson(c), { conflict: conf.length > 0, conflictWith: conf.map(x => x.name).join(', ') });
     });
@@ -322,18 +469,22 @@ NX.aiSearch = async function () {
       '## 当前轮次与校区\n- 轮次：' + (state.batchName || state.batchCode) + '（' + (state.isPreselectPhase ? '预选志愿阶段' : '即选即得阶段') + '）\n' +
       '- 默认校区：' + NX.campusNameOf(state.campusId) + '\n\n' +
       '## 当前预览课表已占用时段\n' + (occupied.length ? occupied.join('、') : '无') + '\n\n' +
-      '## 候选教学班（共 ' + payloadList.length + ' 门）\n' + JSON.stringify(payloadList) + '\n\n' +
+      '## 候选教学班（共 ' + payloadList.length + ' 门' + (truncated ? ('，已从 ' + candidates.length + ' 门中截取前 ' + AI_SEARCH_LIMIT + ' 门') : '') + '）\n' + JSON.stringify(payloadList) + '\n\n' +
       '## 学生需求\n' + prompt + '\n\n## 学生偏好\n' + (cfg.pref || '无特殊偏好') + '\n\n' +
       '请优先推荐不冲突、避免跨校区赶课、余量充足或口碑较好的教学班。\n' +
       '返回纯 JSON（不要 markdown 围栏）：\n' +
       '{"recommendations":[{"id":"教学班ID","name":"课名","reason":"推荐理由","conflict":false,"conflictWith":""}],"summary":"总体建议"}\n最多推荐 8 门。';
 
-    const result = await NX.requestAiJson({ ...cfg, systemPrompt: '你是' + school + '选课助手，只返回合法 JSON。', userPrompt, temperature: 0.3 });
+    const result = await NX.requestAiJson({ ...cfg, systemPrompt: '你是' + school + '选课助手，只返回合法 JSON。', userPrompt, temperature: 0.3, signal: ctrl.signal, requestId });
     const recs = result.recommendations || [];
+    const truncNote = truncated
+      ? '<div class="nx-st" style="margin-bottom:6px">ℹ 提示：当前筛选池共 ' + candidates.length + ' 个教学班，本次已发送前 ' + AI_SEARCH_LIMIT + ' 个给 AI；如需检索后面课程，请先在左侧切换分类或输入关键词缩小范围。</div>'
+      : '';
     if (!recs.length) {
-      results.innerHTML = '<div class="nx-st">未找到匹配课程</div>';
+      results.innerHTML = truncNote + '<div class="nx-st">未找到匹配课程</div>';
     } else {
-      results.innerHTML = (result.summary ? '<div class="nx-st ok" style="margin-bottom:8px">' + esc(result.summary) + '</div>' : '') +
+      results.innerHTML = truncNote +
+        (result.summary ? '<div class="nx-st ok" style="margin-bottom:8px">' + esc(result.summary) + '</div>' : '') +
         recs.map(r => {
           const rid = r.id || r.teachingClassID;
           const course = NX.getCourseById(rid);
@@ -348,10 +499,13 @@ NX.aiSearch = async function () {
       results.querySelectorAll('[data-ai-stage]').forEach(b => { b.onclick = () => addToStage(b.dataset.aiStage); });
     }
     st.className = 'nx-st ok';
-    st.textContent = '已生成 ' + recs.length + ' 条推荐';
+    st.textContent = '已生成 ' + recs.length + ' 条推荐' + (truncated ? ('（仅扫描前 ' + AI_SEARCH_LIMIT + '/' + candidates.length + ' 班）') : '');
   } catch (e) {
-    st.className = 'nx-st err'; st.textContent = e.message || 'AI 请求失败';
-  } finally { btn.disabled = false; }
+    NX._renderAiError(st, e, cfg);
+  } finally {
+    NX._activeAiRequest = null;
+    btn.disabled = false;
+  }
 };
 
 NX.callAI = async function () {
@@ -361,16 +515,42 @@ NX.callAI = async function () {
   const st = $('xjtucourses-ai-st');
   const btn = $('xjtucourses-ai');
   const school = NX.adapter?.schoolName || '高校';
-  if (!cfg.api || !cfg.token) { st.className = 'nx-st err'; st.textContent = '请先填写 API 地址与 Token'; return; }
+  if (!cfg.api || (!cfg.token && !NX._isLocalAiUrl(cfg.api))) { st.className = 'nx-st err'; st.textContent = '请先填写 API 地址与 Token（本地 Ollama 可留空 Token）'; return; }
+  if (NX._activeAiRequest) { st.className = 'nx-st err'; st.textContent = '已有进行中的 AI 请求，请先等待或取消'; return; }
 
   NX.saveAiConfig();
+  const AI_PLAN_LIMIT = 220;
+  // 优先包含已选、暂存、当前筛选结果，再补齐其余已载课程
+  const orderedPool = [];
+  const seenIds = new Set();
+  const pushPool = arr => {
+    for (const c of arr || []) {
+      if (!c?.id || seenIds.has(c.id)) continue;
+      seenIds.add(c.id);
+      orderedPool.push(c);
+    }
+  };
+  pushPool(state.allCourses.filter(c => c.selected));
+  pushPool((state.stageCart || []).map(s => NX.getCourseById(s.id) || s));
+  pushPool(state._lastFiltered);
+  pushPool(state.allCourses);
+  const truncated = orderedPool.length > AI_PLAN_LIMIT;
+
+  const ctrl = new AbortController();
+  const requestId = 'aiplan_' + Date.now();
+  NX._activeAiRequest = { ctrl, requestId, cancelled: false };
+
   st.className = 'nx-st';
-  st.innerHTML = '<span class="nx-spin"></span> AI 正在编排课表方案（' + esc(NX.AI_FORMATS[cfg.apiFormat].label) + '）…';
+  st.innerHTML = '<span class="nx-spin"></span> AI 正在编排课表方案（' + esc(NX.AI_FORMATS[cfg.apiFormat].label) + '，发送 ' +
+    Math.min(orderedPool.length, AI_PLAN_LIMIT) + '/' + orderedPool.length + ' 班）… ' +
+    '<button type="button" class="nx-stage-btn" id="nx-ai-cancel-plan" style="margin-left:6px;padding:2px 8px;font-size:11px">取消</button>';
+  const cancelBtn = $('nx-ai-cancel-plan');
+  if (cancelBtn) cancelBtn.onclick = () => NX.cancelActiveAiRequest();
   btn.disabled = true;
 
   try {
     const selected = state.allCourses.filter(c => c.selected).map(NX.aiCourseJson);
-    const pool = state.allCourses.slice(0, 220).map(NX.aiCourseJson);
+    const pool = orderedPool.slice(0, AI_PLAN_LIMIT).map(NX.aiCourseJson);
     const occupied = NX.aiOccupied(NX.getPreviewCourses());
     const gradeLabel = state.GRADE ? ['', '大一', '大二', '大三', '大四', '大五'][state.GRADE] : '未填写';
 
@@ -383,7 +563,7 @@ NX.callAI = async function () {
       '返回纯 JSON（不要 markdown 围栏）：\n' +
       '{"courses":[{"id":"教学班ID","selectedRank":1,"reason":"理由"}],"total_credits":24,"summary":"方案说明","suggestions":["建议"]}';
 
-    const schedule = await NX.requestAiJson({ ...cfg, systemPrompt: '你是' + school + '智能排课助手，只返回合法 JSON。', userPrompt, temperature: 0.3 });
+    const schedule = await NX.requestAiJson({ ...cfg, systemPrompt: '你是' + school + '智能排课助手，只返回合法 JSON。', userPrompt, temperature: 0.3, signal: ctrl.signal, requestId });
     const chosen = [];
     for (const item of schedule.courses || []) {
       const live = NX.getCourseById(item.id || item.teachingClassID);
@@ -391,25 +571,49 @@ NX.callAI = async function () {
     }
     if (!chosen.length) { st.className = 'nx-st err'; st.textContent = 'AI 未匹配到已加载的候选教学班，请先加载更多分类后重试'; return; }
 
-    state.stageCart = chosen;
-    await NX.store.set('stageCart', state.stageCart);
-    NX.invalidatePreview();
-    NX.renderStageCart?.();
-    NX.renderPreviewTT?.(state.stageCart, 'AI 推荐方案');
-    NX.updateStudioStats?.();
+    // 防止无确认直接冲掉用户手工排了半天的暂存箱
+    let applyToStage = true;
+    if ((state.stageCart || []).length > 0 && typeof NX.confirmModal === 'function') {
+      const choice = await NX.confirmModal({
+        title: 'AI 排课方案已生成',
+        message: '当前暂存箱已有 ' + state.stageCart.length + ' 门课程，是否用本次 AI 推荐的 ' + chosen.length + ' 门课程覆盖暂存箱？\n（提示：选择「仅存为草稿」可保留现有暂存箱不丢失）',
+        okText: '覆盖暂存箱并存草稿',
+        extraText: '仅存为草稿（保留暂存箱）',
+        cancelText: '取消',
+      });
+      if (choice === 'cancel' || choice === false) {
+        st.className = 'nx-st';
+        st.textContent = '已取消应用 AI 排课方案，当前暂存箱未改动';
+        return;
+      }
+      applyToStage = choice === true || choice === 'ok';
+    }
+
     await NX.saveDraftByName('AI 推荐方案', chosen);
+    if (applyToStage) {
+      state.stageCart = chosen;
+      await (NX.saveScoped ? NX.saveScoped('stageCart', state.stageCart) : NX.store.set('stageCart', state.stageCart));
+      NX.invalidatePreview();
+      NX.renderStageCart?.();
+      NX.renderPreviewTT?.(state.stageCart, 'AI 推荐方案');
+      NX.updateStudioStats?.();
+    }
 
     const confs = detectConflicts(chosen);
     const campWarn = detectCrossCampusWarnings(chosen);
     st.className = confs.length ? 'nx-st err' : 'nx-st ok';
     const aiLoadText = NX.formatCourseLoadText ? NX.formatCourseLoadText(chosen) : (chosen.length + ' 门课 · ' + chosen.reduce((s, c) => s + (Number(c.credits) || 0), 0) + ' 学分');
-    let msg = 'AI 方案已生成并写入暂存箱与草稿：共 ' + aiLoadText;
+    let msg = (applyToStage ? 'AI 方案已生成并写入暂存箱与草稿：共 ' : 'AI 方案已存为草稿「AI 推荐方案」（已保留原有暂存箱）：共 ') + aiLoadText;
+    if (truncated) msg += '\nℹ 注：已载课程共 ' + orderedPool.length + ' 班，本次向 AI 发送了优先排序的前 ' + AI_PLAN_LIMIT + ' 班';
     if (confs.length) msg += '\n⚠ 检测到 ' + confs.length + ' 处时间冲突，请微调';
     if (campWarn.length) msg += '\n🚌 检测到 ' + campWarn.length + ' 处跨校区紧邻提醒';
     if (schedule.summary) msg += '\n' + schedule.summary;
     if (Array.isArray(schedule.suggestions) && schedule.suggestions.length) msg += '\n建议：' + schedule.suggestions.join('；');
     st.textContent = msg;
   } catch (e) {
-    st.className = 'nx-st err'; st.textContent = e.message || 'AI 排课失败';
-  } finally { btn.disabled = false; }
+    NX._renderAiError(st, e, cfg);
+  } finally {
+    NX._activeAiRequest = null;
+    btn.disabled = false;
+  }
 };

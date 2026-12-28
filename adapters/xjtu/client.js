@@ -136,7 +136,7 @@ NX._xjtu.requestJson = function (pathOrUrl, opts = {}) {
         err.code = 'SESSION_EXPIRED';
         throw err;
       }
-      if (diagKey && NX.diag?.recordApiResponse) {
+      if ((NX.isReadOnly() || NX.DIAG_EXPORT_ENABLED) && diagKey && NX.diag?.recordApiResponse) {
         NX.diag.recordApiResponse(diagKey, data, { category: diagCategory, method, status: resp.status });
       }
       return data;
@@ -145,11 +145,15 @@ NX._xjtu.requestJson = function (pathOrUrl, opts = {}) {
         const err = new Error(abortedByParent ? '查询已取消' : '请求教务接口超时，请稍后重试');
         err.code = abortedByParent ? 'ABORTED' : 'TIMEOUT';
         err.retryable = !abortedByParent;
-        NX.diag?.recordError?.(diagKey || pathOrUrl, err);
+        if (!abortedByParent && (NX.isReadOnly() || NX.DIAG_EXPORT_ENABLED)) {
+          NX.diag?.recordError?.(diagKey || pathOrUrl, err);
+        }
         throw err;
       }
       if (e instanceof TypeError) e.retryable = true;
-      NX.diag?.recordError?.(diagKey || pathOrUrl, e);
+      if (NX.isReadOnly() || NX.DIAG_EXPORT_ENABLED) {
+        NX.diag?.recordError?.(diagKey || pathOrUrl, e);
+      }
       throw e;
     } finally {
       clearTimeout(timer);
@@ -276,7 +280,7 @@ NX._xjtu.fetchSelected = async function () {
   return out;
 };
 
-// 串行礼貌分页拉取（不发起高并发分页请求）
+// 串行礼貌分页拉取（支持 AbortController 取消、分页进度回调、超限截断元信息与服务端关键词检索）
 NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
   const { state } = NX;
   const cat = String(categoryCode || 'TJKC').toUpperCase();
@@ -284,9 +288,11 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
   if (!meta) return [];
   const campusId = String(opts.campusId || state.campusId || '1');
   const keyword = String(opts.keyword || '').trim();
+  const isMajor = String(opts.isMajor || state.isMajor || '1');
   const pageSize = 50;
-  const maxPages = Math.min(15, opts.maxPages || 15);
+  const maxPages = Math.max(1, Math.min(40, opts.maxPages || (keyword ? 10 : 25)));
   const shortEp = meta.endpoint.replace(/^\/xsxkapp\/sys\/xsxkapp\//, '');
+  const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
 
   const queryPage = async pageNum => {
     const querySetting = JSON.stringify({
@@ -294,7 +300,7 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
         studentCode: state.studentCode,
         campus: campusId,
         electiveBatchCode: state.batchCode,
-        isMajor: '1',
+        isMajor,
         teachingClassType: cat,
         checkConflict: '2',
         checkCapacity: '2',
@@ -310,7 +316,7 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
       minIntervalMs: 400,
       form: { querySetting },
       signal: opts.signal,
-      diagKey: pageNum === 0 ? (shortEp + '#' + cat) : '',
+      diagKey: (pageNum === 0 && !keyword) ? (shortEp + '#' + cat) : '',
       diagCategory: cat,
     });
   };
@@ -318,17 +324,36 @@ NX._xjtu.fetchCategory = async function (categoryCode, opts = {}) {
   const first = await queryPage(0);
   const all = NX._xjtu.parseCatalogResponse(first, cat);
   const totalCount = parseInt(first?.totalCount ?? first?.data?.totalCount ?? all.length, 10) || all.length;
-  const totalPages = Math.min(maxPages, Math.ceil(totalCount / pageSize));
+  const rawPages = Math.max(1, Math.ceil(totalCount / pageSize));
+  const totalPages = Math.min(maxPages, rawPages);
   const seen = new Set(all.map(c => c.id));
+  if (onProgress) onProgress({ loadedPages: 1, totalPages, loadedCount: all.length, totalCount });
 
   for (let page = 1; page < totalPages; page++) {
-    if (opts.signal?.aborted) break;
+    if (opts.signal?.aborted) {
+      const abortErr = new Error('查询已取消');
+      abortErr.code = 'ABORTED';
+      throw abortErr;
+    }
     const resp = await queryPage(page);
     const rows = NX._xjtu.parseCatalogResponse(resp, cat);
     if (!rows.length) break;
     for (const r of rows) {
       if (!seen.has(r.id)) { seen.add(r.id); all.push(r); }
     }
+    if (onProgress) onProgress({ loadedPages: page + 1, totalPages, loadedCount: all.length, totalCount });
+  }
+
+  if (!keyword && state) {
+    state.categoryMeta = state.categoryMeta || {};
+    const metaKey = state.batchCode + ':' + campusId + ':' + cat;
+    state.categoryMeta[metaKey] = {
+      totalCount,
+      loadedCount: all.length,
+      truncated: totalCount > all.length && rawPages > maxPages,
+      maxPages,
+      pageSize,
+    };
   }
   return all;
 };
@@ -429,7 +454,7 @@ NX._xjtu.fetchCourseVolunteerSlots = async function (course, opts = {}) {
 
 // ─── User-Triggered Write Endpoints (单飞互斥 + 礼貌间隔) ──────
 
-NX._xjtu.waitForSelectResult = async function (studentCode, maxTries = 6, delayMs = 600, fallbackMsg = '选课成功') {
+NX._xjtu.waitForSelectResult = async function (studentCode, maxTries = 12, delayMs = 700, fallbackMsg = '选课成功') {
   const sc = studentCode || NX.state.studentCode;
   for (let i = 0; i < maxTries; i++) {
     const res = await NX._xjtu.requestJson('/xsxkapp/sys/xsxkapp/elective/studentstatus.do', {
@@ -440,9 +465,9 @@ NX._xjtu.waitForSelectResult = async function (studentCode, maxTries = 6, delayM
     });
     const code = String(res?.code ?? '');
     if (code === '1') return { ok: true, msg: res.msg || fallbackMsg };
-    if (code === '-1') return { ok: false, msg: res.msg || '教务系统拒绝了该请求' };
+    if (code === '-1') return { ok: false, rejected: true, msg: res.msg || '教务系统拒绝了该请求' };
   }
-  return { ok: false, msg: '操作结果确认超时，请点击「刷新」核对已选课表' };
+  return { ok: false, uncertain: true, timeout: true, msg: '教务队列处理较慢，结果确认超时；正在自动刷新核对已选课表，请勿重复提交' };
 };
 
 NX._xjtu.selectCourse = async function (course, volunteerRank) {
@@ -461,21 +486,29 @@ NX._xjtu.selectCourse = async function (course, volunteerRank) {
     const parsedRank = parseInt(volunteerRank, 10);
     const pickedRank = (Number.isInteger(parsedRank) && parsedRank >= 1 && parsedRank <= 5) ? String(parsedRank) : '1';
 
-    // 预选期与西交原生前端一致：先查该课程当前可选的志愿等级，拦截不可用志愿档位
+    // 预选期与西交原生前端一致：先查该课程当前可选的志愿等级，拦截不可用或已占满志愿档位
     if (state.isPreselectPhase) {
       const availSlots = await NX._xjtu.fetchCourseVolunteerSlots(course, { force: true });
       if (Array.isArray(availSlots) && availSlots.length > 0) {
         allowedSlotGrades = availSlots.map(s => String(s.grade));
         const usable = availSlots.filter(s => s.isUse !== '1' && s.isUse !== 1 && s.isUse !== true);
-        const candidates = usable.length ? usable : availSlots;
-        if (!candidates.some(s => String(s.grade) === pickedRank)) {
-          const labels = candidates.map(s => s.name || ('第' + s.grade + '志愿')).join('、');
+        if (!usable.length) {
+          const rejMsg = '该课程（或共用志愿队列）当前全部志愿档位已占满，无法继续填报';
+          if (NX.DIAG_EXPORT_ENABLED) {
+            NX.diag?.recordWriteProbe?.({ action: 'select', category: course.category, rank: pickedRank, ok: false, msg: rejMsg, allowedSlotGrades, beforeCount, capacity: course.capacity });
+          }
+          return { ok: false, msg: rejMsg, availableSlots: [] };
+        }
+        if (!usable.some(s => String(s.grade) === pickedRank)) {
+          const labels = usable.map(s => s.name || ('第' + s.grade + '志愿')).join('、');
           const rejMsg = '该课程当前不可选第' + pickedRank + '志愿（可选：' + labels + '）';
-          NX.diag?.recordWriteProbe?.({ action: 'select', category: course.category, rank: pickedRank, ok: false, msg: rejMsg, allowedSlotGrades, beforeCount, capacity: course.capacity });
+          if (NX.DIAG_EXPORT_ENABLED) {
+            NX.diag?.recordWriteProbe?.({ action: 'select', category: course.category, rank: pickedRank, ok: false, msg: rejMsg, allowedSlotGrades, beforeCount, capacity: course.capacity });
+          }
           return {
             ok: false,
             msg: rejMsg,
-            availableSlots: candidates,
+            availableSlots: usable,
           };
         }
       }
@@ -493,7 +526,7 @@ NX._xjtu.selectCourse = async function (course, volunteerRank) {
       studentCode: state.studentCode,
       electiveBatchCode: state.batchCode,
       teachingClassId: course.id,
-      isMajor: String(course._adapterMeta?.isMajor || '1'),
+      isMajor: String(course._adapterMeta?.isMajor || state.isMajor || '1'),
       campus: String(course.campusId || state.campusId || '1'),
       teachingClassType: String(course.category || 'TJKC'),
     };
@@ -511,22 +544,30 @@ NX._xjtu.selectCourse = async function (course, volunteerRank) {
     const code = String(accepted?.code ?? '');
     if (code !== '1' && code !== '0') {
       const failMsg = accepted?.msg || '选课请求未被教务系统接受';
-      NX.diag?.recordWriteProbe?.({ action: 'select', category: course.category, rank: pickedRank, ok: false, msg: failMsg, allowedSlotGrades, beforeCount, capacity: course.capacity });
+      if (NX.DIAG_EXPORT_ENABLED) {
+        NX.diag?.recordWriteProbe?.({ action: 'select', category: course.category, rank: pickedRank, ok: false, msg: failMsg, allowedSlotGrades, beforeCount, capacity: course.capacity });
+      }
       return { ok: false, msg: failMsg };
     }
     const okMsg = accepted?.msg || (state.isPreselectPhase ? '添加选课志愿成功' : '选课成功');
     if (state.courseVolunteerCache) state.courseVolunteerCache = {};
+    if (state.categoryLoadedAt && course.category) {
+      delete state.categoryLoadedAt[state.batchCode + ':' + state.campusId + ':' + course.category];
+    }
 
     let finalRes;
     if (accepted?.sync === true) {
       finalRes = { ok: true, msg: okMsg };
     } else {
       try {
-        finalRes = await NX._xjtu.waitForSelectResult(state.studentCode, 6, 600, okMsg);
+        finalRes = await NX._xjtu.waitForSelectResult(state.studentCode, 12, 700, okMsg);
       } catch (pollErr) {
-        finalRes = code === '1'
-          ? { ok: true, msg: okMsg }
-          : { ok: false, msg: pollErr.message || '确认选课结果失败' };
+        // 网络波动或会话失效时严禁盲目当成成功，返回 uncertain 由前端强制刷新核对真实已选课表
+        finalRes = {
+          ok: false,
+          uncertain: true,
+          msg: '选课请求已受理，但确认队列结果时发生异常（' + (pollErr?.message || '网络异常') + '），请刷新核对已选课表',
+        };
       }
     }
 
@@ -551,7 +592,9 @@ NX._xjtu.selectCourse = async function (course, volunteerRank) {
     }
     return finalRes;
   } catch (e) {
-    NX.diag?.recordWriteProbe?.({ action: 'select', category: course.category, rank: volunteerRank, ok: false, msg: e.message || '网络异常', allowedSlotGrades, beforeCount, capacity: course.capacity });
+    if (NX.DIAG_EXPORT_ENABLED) {
+      NX.diag?.recordWriteProbe?.({ action: 'select', category: course.category, rank: volunteerRank, ok: false, msg: e.message || '网络异常', allowedSlotGrades, beforeCount, capacity: course.capacity });
+    }
     return { ok: false, msg: e.message || '网络异常，选课失败' };
   } finally {
     state.writeBusy = false;
@@ -581,7 +624,7 @@ NX._xjtu.dropCourse = async function (courseOrId) {
         studentCode: state.studentCode,
         electiveBatchCode: state.batchCode,
         teachingClassId: id,
-        isMajor: String(courseObj?._adapterMeta?.isMajor || '1'),
+        isMajor: String(courseObj?._adapterMeta?.isMajor || state.isMajor || '1'),
       },
     });
     const res = await NX._xjtu.requestJson('/xsxkapp/sys/xsxkapp/elective/deleteVolunteer.do', {
@@ -594,20 +637,35 @@ NX._xjtu.dropCourse = async function (courseOrId) {
     const code = String(res?.code ?? '');
     if (code !== '1' && code !== '0') {
       const failMsg = res?.msg || '退选失败';
-      NX.diag?.recordWriteProbe?.({ action: 'drop', category: courseObj?.category, rank: courseObj?.selectedRank, ok: false, msg: failMsg, beforeCount, capacity: courseObj?.capacity });
+      if (NX.DIAG_EXPORT_ENABLED) {
+        NX.diag?.recordWriteProbe?.({ action: 'drop', category: courseObj?.category, rank: courseObj?.selectedRank, ok: false, msg: failMsg, beforeCount, capacity: courseObj?.capacity });
+      }
       return { ok: false, msg: failMsg };
     }
     const okMsg = res?.msg || '删除选课志愿成功';
     if (state.courseVolunteerCache) state.courseVolunteerCache = {};
-    // 实测退选后西交原生页同样会查询一次 studentstatus.do 确认队列落库
-    let finalRes = { ok: true, msg: okMsg };
-    try {
-      const confirmed = await NX._xjtu.waitForSelectResult(state.studentCode, 4, 450, okMsg);
-      if (confirmed.ok) finalRes = confirmed;
-    } catch (e) {}
+    if (state.categoryLoadedAt && courseObj?.category) {
+      delete state.categoryLoadedAt[state.batchCode + ':' + state.campusId + ':' + courseObj.category];
+    }
+
+    // 实测退选后西交原生页同样需查询 studentstatus.do 确认队列落库；若服务端明确拒绝(code==='-1')绝不可丢弃或误报成功！
+    let finalRes;
+    if (res?.sync === true) {
+      finalRes = { ok: true, msg: okMsg };
+    } else {
+      try {
+        finalRes = await NX._xjtu.waitForSelectResult(state.studentCode, 8, 600, okMsg);
+      } catch (pollErr) {
+        finalRes = {
+          ok: false,
+          uncertain: true,
+          msg: '退选请求已提交，但确认结果时发生异常（' + (pollErr?.message || '网络异常') + '），请刷新核对已选课表',
+        };
+      }
+    }
 
     if (NX.DIAG_EXPORT_ENABLED && NX.diag?.recordWriteProbe) {
-      const postCap = courseObj ? await NX._xjtu.fetchLiveCapacity(courseObj).catch(() => null) : null;
+      const postCap = (finalRes.ok && courseObj) ? await NX._xjtu.fetchLiveCapacity(courseObj).catch(() => null) : null;
       if (postCap && courseObj) {
         finalRes.postCapacity = postCap;
         if (state.capacityMap) state.capacityMap[courseObj.id] = postCap;
@@ -626,7 +684,9 @@ NX._xjtu.dropCourse = async function (courseOrId) {
     }
     return finalRes;
   } catch (e) {
-    NX.diag?.recordWriteProbe?.({ action: 'drop', category: courseObj?.category, rank: courseObj?.selectedRank, ok: false, msg: e.message || '网络异常', beforeCount, capacity: courseObj?.capacity });
+    if (NX.DIAG_EXPORT_ENABLED) {
+      NX.diag?.recordWriteProbe?.({ action: 'drop', category: courseObj?.category, rank: courseObj?.selectedRank, ok: false, msg: e.message || '网络异常', beforeCount, capacity: courseObj?.capacity });
+    }
     return { ok: false, msg: e.message || '网络异常，退选失败' };
   } finally {
     state.writeBusy = false;

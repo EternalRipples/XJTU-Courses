@@ -32,7 +32,7 @@ body:
     id: version
     attributes:
       label: 扩展版本与显示缩放（DPI）
-      placeholder: "例如：v1.0.0 · Windows 125% / 150% 缩放"
+      placeholder: "例如：v1.1.0 · Windows 125% / 150% 缩放"
     validations:
       required: true
   - type: textarea

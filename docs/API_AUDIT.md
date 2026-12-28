@@ -1,7 +1,7 @@
 # 西交接口与 DOM 来源核查清单（API & DOM Provenance Audit）
 
 > [!NOTE]
-> **真机实测进度更新（2026-12-28 第一阶段预选全闭环完成）**：已于真实西安交通大学选课系统（`https://xkfw.xjtu.edu.cn/xsxkapp/sys/xsxkapp/*default/curriculavariable.do`，校内外含手机流量公网直连）完成**第一阶段预选全链路实测**，涵盖课程拉取、非空已选课表（`courseResult.do`）、实时单班人数（`capacity.do`）、单课可选志愿档位（`course/volunteer.do`）、直接填报志愿（`volunteer.do`）、直接退选（`deleteVolunteer.do`）及写后队列确认（`studentstatus.do`）。当前 `v1.0.0` 已默认启用工作台内直接选课/退选与预选期中签概率预测；因实测确认西交无原生原地改志愿接口，`CHANGE_VOLUNTEER_ENABLED` 仍保持硬锁禁用。剩余仅第二/三轮正选（`typeCode: "02"`）及实验课 `testCourse.do` 待后续轮次开放后补充验证。
+> **真机实测进度更新（2026-12-28 第一阶段预选全闭环完成）**：已于真实西安交通大学选课系统（`https://xkfw.xjtu.edu.cn/xsxkapp/sys/xsxkapp/*default/curriculavariable.do`，校内外含手机流量公网直连）完成**第一阶段预选全链路实测**，涵盖课程拉取、非空已选课表（`courseResult.do`）、实时单班人数（`capacity.do`）、单课可选志愿档位（`course/volunteer.do`）、直接填报志愿（`volunteer.do`）、直接退选（`deleteVolunteer.do`）及写后队列确认（`studentstatus.do`）。当前 `v1.1.0` 已默认启用工作台内直接选课/退选与预选期中签概率预测；因实测确认西交无原生原地改志愿接口，`CHANGE_VOLUNTEER_ENABLED` 仍保持硬锁禁用。剩余仅第二/三轮正选（`typeCode: "02"`）及实验课 `testCourse.do` 待后续轮次开放后补充验证。
 
 ## 参考的现存开源仓库基线（GitHub API 实时查询记录）
 
@@ -20,7 +20,7 @@
 | `https://xkfw.xjtu.edu.cn/*` | 西交本科生选课网（HTTPS 主域，实测校内外及手机流量均可公网直连，无需 WebVPN） | 🟢 **`[已真机验证]`** | 2026-12-27 实测直连 `https://xkfw.xjtu.edu.cn/xsxkapp/sys/xsxkapp/*default/index.do` 成功拉取 737 个教学班 |
 | `http://xkfw.xjtu.edu.cn/*` | 西交选课网 HTTP 回退 | 🟡 `[兜底保留]` | 兼容兜底，实际入口为 HTTPS |
 | `https://webvpn.xjtu.edu.cn/*` | 西交 WebVPN 备选入口 | 🟡 `[可选备选]` | 实测选课网可直接公网/流量访问无需 WebVPN；此处仅作备选兼容保留 |
-| `optional_host_permissions: ["https://*/*"]` | 用户显式配置的第三方 AI API 域名（仅安装后按需使用，零安装警告） | 🟢 `[最小权限]` | 替代宽泛常驻 `host_permissions`；GitHub Releases 检查直连支持 CORS 的公开 API，不再占用 `host_permissions`；`web_accessible_resources` 已收敛至仅上述 3 个西交域名（移除 `<all_urls>` 与 `unlimitedStorage`） |
+| `optional_host_permissions` (`https://*/*`, `http://127.0.0.1/*`, `http://localhost/*`) | 按需单域名 AI 跨域代理（`background.js` + `options.html`） | 🟢 `[按需单域授权]` | 安装时不授予任何额外域名权限；仅在用户主动打开 `options.html` 并点击「授权该域名」时通过 `permissions.request()` 申请所填单个域名，解决国内中转站/Azure/OneAPI/Ollama 在 MV3 Content Script 下的 CORS 与混合内容限制；Chrome/Edge 发布包剥离 `gecko`，Firefox `.xpi` 适配 `background.scripts` |
 
 ---
 

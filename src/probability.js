@@ -118,31 +118,38 @@ NX.calcProb = function (course, rank, currentRank) {
   const maxTiers = Math.max(5, (NX.state?.volunteerTiers || []).length || 5);
   if (!occ.cap || !Number.isInteger(r) || r < 1 || r > maxTiers) return unavailable;
 
+  const curRaw = currentRank !== undefined
+    ? currentRank
+    : (course?.selected && course?.selectedRank != null ? course.selectedRank : null);
+  const cur = curRaw != null ? parseInt(curRaw, 10) : null;
+
   const resolved = NX.resolveVolunteerVector(course, maxTiers);
   if (!resolved) {
     if (occ.applied >= 0 && occ.cap > 0) {
-      return NX.probResult(occ.cap, Math.max(occ.applied, currentRank == null ? occ.applied + 1 : occ.applied), true);
+      return NX.probResult(occ.cap, Math.max(occ.applied, cur == null ? occ.applied + 1 : occ.applied), true);
     }
     return unavailable;
   }
 
   const counts = resolved.counts.slice();
-  const cur = currentRank != null ? parseInt(currentRank, 10) : null;
-  if (cur != null && cur >= 1 && cur <= maxTiers && cur !== r) {
+  if (cur == null) {
+    // 浏览未选课程时，计入申请人自己 (+1)，避免满容课程 (如 30/30 或 1/1) 误报 100% 稳中
+    counts[r - 1] += 1;
+  } else if (cur >= 1 && cur <= maxTiers && cur !== r) {
     counts[cur - 1] = Math.max(0, counts[cur - 1] - 1);
     counts[r - 1] += 1;
   }
 
   // 仅公开第 1 志愿人数（未分段公布 2–5 志愿人数）时的诚实展示口径：
-  // - 第 1 志愿：未超容为 100%，超容按课容/第1志愿人数展示精确中签率（如 82%）
+  // - 第 1 志愿：含本人在内未超容为 100%，超容按课容/第1志愿总人数展示精确中签率
   // - 第 2–5 志愿：若第 1 志愿已满/超容则明确为 0%；未满时内部计算估算概率用于排序，界面展示风险等级（较稳 / 中等 / 偏紧 / 极低）
   if (resolved.mode === 'first_vol_only') {
     const v1 = counts[0] || 0;
     if (r === 1) {
       if (v1 <= occ.cap) {
-        return NX.probResult(occ.cap, v1, false, '当前第 1 志愿人数未超课容，第 1 志愿稳中');
+        return NX.probResult(occ.cap, v1, false, '当前第 1 志愿人数（含本人）未超课容，第 1 志愿稳中');
       }
-      return NX.probResult(occ.cap, v1, false, '按教务公开的第 1 志愿人数计算的精确中签率');
+      return NX.probResult(occ.cap, v1, false, '按教务公开的第 1 志愿人数（含本人）计算的精确中签率');
     }
 
     if (v1 >= occ.cap) {
@@ -180,6 +187,14 @@ NX.calcProb = function (course, rank, currentRank) {
   for (let i = 0; i < r - 1; i++) rem -= counts[i];
   const isEst = resolved.estimated && r > resolved.knownTiers;
   return NX.probResult(rem, counts[r - 1], isEst, '');
+};
+
+NX.formatProbBand = function (p) {
+  if (p == null || !Number.isFinite(p) || p < 0) return '无数据';
+  if (p >= 0.85) return '较稳';
+  if (p >= 0.55) return '中等';
+  if (p >= 0.25) return '偏紧';
+  return '风险较高';
 };
 
 NX.formatJointProb = function (p) {
@@ -283,24 +298,108 @@ function optimizeCourseGroup(rows, maxRank) {
   return { anyProb: 1 - bestFailProb, changes };
 }
 
+// 共用志愿队列分类（如西交校选通识 XGXK 全分类共用第 1–5 志愿）求解器：
+// 强制不同课程占用互异志愿序号，优先最大化期望中签门数 sum(p_i)，其次最大化至少中签 1 门概率并最少化改动次数
+function optimizeSharedCategoryGroup(rows, maxRank) {
+  const lockedRanks = new Set();
+  const unlocked = [];
+  for (const r of rows) {
+    if (r.locked) lockedRanks.add(r.from);
+    else unlocked.push(r);
+  }
+  const availRanks = [];
+  for (let rk = 1; rk <= maxRank; rk++) {
+    if (!lockedRanks.has(rk)) availRanks.push(rk);
+  }
+  if (unlocked.length > availRanks.length) return null;
+
+  let lockedExp = 0;
+  let lockedFail = 1;
+  for (const r of rows) {
+    if (r.locked) {
+      const p = r.probs[r.from];
+      if (!(p >= 0)) return null;
+      lockedExp += p;
+      lockedFail *= (1 - p);
+    }
+  }
+
+  let bestExp = -1;
+  let bestFailProb = Infinity;
+  let bestChanges = Infinity;
+  let bestAssign = null;
+  const used = new Array(availRanks.length).fill(false);
+  const assign = new Array(unlocked.length);
+
+  function dfs(idx, expSum, failProd, changes) {
+    if (idx === unlocked.length) {
+      const better = expSum > bestExp + 1e-12 ||
+        (Math.abs(expSum - bestExp) <= 1e-12 && failProd < bestFailProb - 1e-12) ||
+        (Math.abs(expSum - bestExp) <= 1e-12 && Math.abs(failProd - bestFailProb) <= 1e-12 && changes < bestChanges);
+      if (better) {
+        bestExp = expSum;
+        bestFailProb = failProd;
+        bestChanges = changes;
+        bestAssign = assign.slice();
+      }
+      return;
+    }
+    const row = unlocked[idx];
+    for (let i = 0; i < availRanks.length; i++) {
+      if (used[i]) continue;
+      const to = availRanks[i];
+      const p = row.probs[to];
+      if (!(p >= 0)) continue;
+      used[i] = true;
+      assign[idx] = to;
+      dfs(idx + 1, expSum + p, failProd * (1 - p), changes + (to === row.from ? 0 : 1));
+      used[i] = false;
+    }
+  }
+
+  dfs(0, lockedExp, lockedFail, 0);
+  if (!bestAssign) return null;
+
+  const changes = [];
+  for (let i = 0; i < unlocked.length; i++) {
+    if (bestAssign[i] !== unlocked[i].from) {
+      changes.push({ ...unlocked[i], to: bestAssign[i] });
+    }
+  }
+  return { anyProb: 1 - bestFailProb, expectedWins: bestExp, changes };
+}
+
 NX.volunteerPlan = function (courses, opts = {}) {
   const maxRank = opts.maxRank || Math.max(5, (NX.state?.volunteerTiers || []).length || 5);
   const locks = opts.locks || NX.state?.volunteerLocks || new Set();
+  const sharedCats = new Set(opts.sharedCategories || NX.adapter?.sharedVolunteerCategories || []);
+  const isSharedCat = cat => {
+    const k = String(cat || '').toUpperCase();
+    return Boolean(k && (sharedCats.has(k) || NX.isSharedVolunteerCategory?.(k)));
+  };
+
   const rows = (courses || []).map(c => {
     const from = c.selectedRank != null ? parseInt(c.selectedRank, 10) : null;
     const locked = locks.has(c.id);
     const probs = {};
+    const estByRank = {};
     if (from != null && from >= 1 && from <= maxRank) {
-      for (let r = 1; r <= maxRank; r++) probs[r] = NX.calcProb(c, r, from).prob;
+      for (let r = 1; r <= maxRank; r++) {
+        const res = NX.calcProb(c, r, from);
+        probs[r] = res.prob;
+        estByRank[r] = Boolean(res.estimated);
+      }
     }
     return {
       id: c.id,
       courseCode: c.courseCode || c.id,
+      category: c.category || '',
       name: c.name || c.courseCode,
       teacher: c.teacher || '',
       from,
       locked,
       probs,
+      estByRank,
       course: c,
     };
   });
@@ -308,26 +407,63 @@ NX.volunteerPlan = function (courses, opts = {}) {
   const missing = rows.filter(r => r.from == null || !(r.probs[r.from] >= 0));
   const eligible = rows.filter(r => r.from != null && r.probs[r.from] >= 0);
   if (!eligible.length) {
-    return { rows, missing, groups: [], current: null, best: null, changes: [] };
+    return { rows, missing, groups: [], current: null, best: null, changes: [], hasEstimated: false };
   }
 
-  const byCourse = new Map();
+  const byGroup = new Map();
   for (const r of eligible) {
-    if (!byCourse.has(r.courseCode)) byCourse.set(r.courseCode, []);
-    byCourse.get(r.courseCode).push(r);
+    const shared = isSharedCat(r.category);
+    const key = shared ? ('__SHARED_CAT__' + String(r.category).toUpperCase()) : r.courseCode;
+    if (!byGroup.has(key)) {
+      byGroup.set(key, {
+        key,
+        isSharedPool: shared,
+        category: r.category,
+        courseCode: shared ? String(r.category).toUpperCase() : r.courseCode,
+        name: shared ? ((NX.categoryMetaOf ? NX.categoryMetaOf(r.category).label : r.category) + '（共用志愿队列）') : r.name,
+        rows: [],
+      });
+    }
+    byGroup.get(key).rows.push(r);
   }
 
   let currentAll = 1;
   let bestAll = 1;
+  let hasEstimated = false;
   const allChanges = [];
   const groups = [];
 
-  for (const [courseCode, groupRows] of byCourse.entries()) {
+  for (const grp of byGroup.values()) {
+    const groupRows = grp.rows;
     const curFail = groupRows.reduce((acc, r) => acc * (1 - r.probs[r.from]), 1);
     const curAny = 1 - curFail;
+    const curExp = groupRows.reduce((acc, r) => acc + r.probs[r.from], 0);
     currentAll *= curAny;
+    if (groupRows.some(r => r.estByRank[r.from])) hasEstimated = true;
 
-    if (groupRows.length === 1) {
+    if (grp.isSharedPool) {
+      const opt = optimizeSharedCategoryGroup(groupRows, Math.max(maxRank, groupRows.length));
+      const bestAny = opt ? opt.anyProb : curAny;
+      const bestExp = opt ? opt.expectedWins : curExp;
+      bestAll *= bestAny;
+      const gChanges = opt ? opt.changes : [];
+      for (const ch of gChanges) {
+        if (ch.estByRank?.[ch.to]) hasEstimated = true;
+      }
+      if (gChanges.length) allChanges.push(...gChanges);
+      groups.push({
+        courseCode: grp.courseCode,
+        category: grp.category,
+        isSharedPool: true,
+        name: grp.name,
+        rows: groupRows,
+        curAny,
+        bestAny,
+        curExp,
+        bestExp,
+        changes: gChanges,
+      });
+    } else if (groupRows.length === 1) {
       const only = groupRows[0];
       let bestSingle = curAny;
       let bestTo = only.from;
@@ -338,15 +474,36 @@ NX.volunteerPlan = function (courses, opts = {}) {
         }
       }
       bestAll *= bestSingle;
+      if (only.estByRank[bestTo]) hasEstimated = true;
       const gChanges = bestTo !== only.from ? [{ ...only, to: bestTo }] : [];
       allChanges.push(...gChanges);
-      groups.push({ courseCode, name: only.name, rows: groupRows, curAny, bestAny: bestSingle, changes: gChanges });
+      groups.push({
+        courseCode: grp.courseCode,
+        isSharedPool: false,
+        name: only.name,
+        rows: groupRows,
+        curAny,
+        bestAny: bestSingle,
+        changes: gChanges,
+      });
     } else {
       const opt = optimizeCourseGroup(groupRows, Math.max(maxRank, groupRows.length));
       const bestAny = opt ? opt.anyProb : curAny;
       bestAll *= bestAny;
-      if (opt && opt.changes.length) allChanges.push(...opt.changes);
-      groups.push({ courseCode, name: groupRows[0].name, rows: groupRows, curAny, bestAny, changes: opt ? opt.changes : [] });
+      const gChanges = opt ? opt.changes : [];
+      for (const ch of gChanges) {
+        if (ch.estByRank?.[ch.to]) hasEstimated = true;
+      }
+      if (gChanges.length) allChanges.push(...gChanges);
+      groups.push({
+        courseCode: grp.courseCode,
+        isSharedPool: false,
+        name: groupRows[0].name,
+        rows: groupRows,
+        curAny,
+        bestAny,
+        changes: gChanges,
+      });
     }
   }
 
@@ -357,5 +514,6 @@ NX.volunteerPlan = function (courses, opts = {}) {
     current: currentAll,
     best: allChanges.length ? bestAll : currentAll,
     changes: allChanges,
+    hasEstimated,
   };
 };

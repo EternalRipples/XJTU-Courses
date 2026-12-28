@@ -19,8 +19,11 @@ const suffix = isReadOnlyBuild ? '-alpha-readonly' : (isBetaDiagBuild ? '-beta' 
 
 const INCLUDE_FILES = [
   'manifest.json',
+  'background.js',
   'content.css',
   'content.js',
+  'options.html',
+  'options.js',
   'popup.html',
   'popup.js',
   'LICENSE',
@@ -30,16 +33,25 @@ const INCLUDE_FILES = [
 ];
 const INCLUDE_DIRS = ['adapters', 'src', 'icons'];
 
-function collectFiles() {
+function collectFiles(target = 'chrome') {
   const out = [];
   for (const f of INCLUDE_FILES) {
     const abs = path.join(ROOT, f);
     if (!fs.existsSync(abs)) continue;
-    // 正式版打包（READ_ONLY_MODE = false）自动剥离联调专用的 MAIN-world 原生写接口旁听器
-    if (f === 'manifest.json' && !isReadOnlyBuild) {
+    if (f === 'manifest.json') {
       const m = JSON.parse(fs.readFileSync(abs, 'utf8'));
-      if (Array.isArray(m.content_scripts)) {
+      // 正式版打包（READ_ONLY_MODE = false）自动剥离联调专用的 MAIN-world 原生写接口旁听器
+      if (!isReadOnlyBuild && Array.isArray(m.content_scripts)) {
         m.content_scripts = m.content_scripts.filter(cs => cs.world !== 'MAIN' && !(cs.js || []).some(j => j.includes('native-observer.js')));
+      }
+      // Chrome / Edge 商店包剥离 Firefox 专有 browser_specific_settings (gecko)，仅在 Firefox .xpi 保留；
+      // Firefox MV3 同步将 background.service_worker 适配为 background.scripts 确保 128+ 稳定运行
+      if (target === 'firefox') {
+        if (m.background?.service_worker) {
+          m.background = { scripts: [m.background.service_worker] };
+        }
+      } else {
+        delete m.browser_specific_settings;
       }
       out.push({ rel: 'manifest.json', buf: Buffer.from(JSON.stringify(m, null, 2) + '\n', 'utf8') });
       continue;
@@ -145,15 +157,17 @@ function buildZip(entries) {
 
 function main() {
   fs.mkdirSync(DIST, { recursive: true });
-  const files = collectFiles();
-  const zipData = buildZip(files);
+  const chromeFiles = collectFiles('chrome');
+  const firefoxFiles = collectFiles('firefox');
+  const chromeZipData = buildZip(chromeFiles);
+  const firefoxZipData = buildZip(firefoxFiles);
   const chromeOut = path.join(DIST, `xjtu-courses-v${version}${suffix}-chrome.zip`);
   const firefoxOut = path.join(DIST, `xjtu-courses-v${version}${suffix}-firefox.xpi`);
-  fs.writeFileSync(chromeOut, zipData);
-  fs.writeFileSync(firefoxOut, zipData);
-  console.log(`Packed ${files.length} files (${zipData.length} bytes, readOnly=${isReadOnlyBuild}):`);
-  console.log(`  - ${path.relative(ROOT, chromeOut)}`);
-  console.log(`  - ${path.relative(ROOT, firefoxOut)}`);
+  fs.writeFileSync(chromeOut, chromeZipData);
+  fs.writeFileSync(firefoxOut, firefoxZipData);
+  console.log(`Packed ${chromeFiles.length} files (readOnly=${isReadOnlyBuild}):`);
+  console.log(`  - ${path.relative(ROOT, chromeOut)} (${chromeZipData.length} bytes, gecko stripped)`);
+  console.log(`  - ${path.relative(ROOT, firefoxOut)} (${firefoxZipData.length} bytes, gecko kept)`);
 }
 
 if (require.main === module) main();

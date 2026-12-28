@@ -102,6 +102,7 @@ test('End-to-End Mock Server: release direct select/drop workflow + Round 1 pre-
     const peCourse = NX.getCourseById('20261-PE1003-01');
     const capBefore = await NX.checkSingleCourseCapacity(peCourse);
     assert.equal(capBefore.remaining, 4);
+    assert.equal(Object.keys(NX.diag.buildReport().endpoints).length, 0, 'Production mode (READ_ONLY_MODE=false, DIAG_EXPORT_ENABLED=false) must skip diagnostic response caching');
 
     // 3. Verify optional READ_ONLY_MODE firewall blocks writes cleanly when toggled on
     NX.READ_ONLY_MODE = true;
@@ -111,8 +112,17 @@ test('End-to-End Mock Server: release direct select/drop workflow + Round 1 pre-
     assert.equal((await NX.checkSingleCourseCapacity(peCourse)).remaining, 4);
     NX.READ_ONLY_MODE = false;
 
-    // 4. Verify sanitized diagnostic report captured all 11 core read endpoints with ZERO PII leaked
+    // 4. Verify enabling DIAG_EXPORT_ENABLED captures all 11 core read endpoints with ZERO PII
+    NX.diag.clearDiagnostics();
+    NX.DIAG_EXPORT_ENABLED = true;
+    await NX.adapter.fetchBatches();
+    await NX.adapter.fetchCampuses();
+    await NX.adapter.fetchVolunteerSlots();
+    await NX.adapter.fetchSelected();
+    for (const cat of NX.adapter.categories) await NX.adapter.fetchCategory(cat.code);
+    await NX.checkSingleCourseCapacity(peCourse);
     const report = NX.diag.buildReport();
+    NX.DIAG_EXPORT_ENABLED = false;
     assert.equal(report.coverageSummary.unvisitedEndpoints.length, 0);
     assert.equal(report.endpoints['elective/testCourse.do#SYKC'].hasTcList, true);
     assert.equal(report.endpoints['elective/publicCourse.do#XGXK'].hasTcList, false);
@@ -201,12 +211,16 @@ test('End-to-End Mock Server: release direct select/drop workflow + Round 1 pre-
   }
 });
 
-test('Packager builds clean v1.0.0 production release without native-observer.js and bundles PRIVACY.md & THIRD_PARTY_NOTICES', () => {
+test('Packager builds clean production Chrome/Edge (no gecko) & Firefox (with gecko) releases without native-observer.js', () => {
   assert.equal(isReadOnlyBuild, false);
   assert.equal(suffix, '');
-  const files = collectFiles();
-  const rels = files.map(f => f.rel);
+  const chromeFiles = collectFiles('chrome');
+  const firefoxFiles = collectFiles('firefox');
+  const rels = chromeFiles.map(f => f.rel);
   assert.ok(rels.includes('manifest.json'));
+  assert.ok(rels.includes('background.js'));
+  assert.ok(rels.includes('options.html'));
+  assert.ok(rels.includes('options.js'));
   assert.ok(rels.includes('PRIVACY.md'));
   assert.ok(rels.includes('src/diagnostics.js'));
   assert.ok(rels.includes('src/export.js'));
@@ -215,7 +229,14 @@ test('Packager builds clean v1.0.0 production release without native-observer.js
   assert.equal(rels.includes('adapters/xjtu/native-observer.js'), false, 'Release zip must exclude debug native-observer.js');
   assert.ok(!rels.includes('src/data.js'));
 
-  const buf = buildZip(files);
+  const chromeManifest = JSON.parse(chromeFiles.find(f => f.rel === 'manifest.json').buf.toString('utf8'));
+  const firefoxManifest = JSON.parse(firefoxFiles.find(f => f.rel === 'manifest.json').buf.toString('utf8'));
+  assert.equal(chromeManifest.browser_specific_settings, undefined, 'Chrome/Edge zip must strip Firefox gecko settings');
+  assert.equal(chromeManifest.background?.service_worker, 'background.js', 'Chrome/Edge zip must use MV3 service_worker');
+  assert.ok(firefoxManifest.browser_specific_settings?.gecko?.id, 'Firefox xpi must preserve gecko settings');
+  assert.deepEqual(firefoxManifest.background, { scripts: ['background.js'] }, 'Firefox xpi must adapt background.scripts');
+
+  const buf = buildZip(chromeFiles);
   assert.equal(buf.readUInt32LE(0), 0x04034b50);
   assert.equal(buf.readUInt32LE(buf.length - 22), 0x06054b50);
 });

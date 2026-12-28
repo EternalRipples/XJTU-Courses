@@ -289,7 +289,15 @@ test('Manifest enforces least-privilege permissions and repository has zero loca
   for (const h of manifest.host_permissions) {
     assert.match(h, /^https?:\/\/(?:xkfw|webvpn)\.xjtu\.edu\.cn\/\*$/);
   }
-  assert.ok(Array.isArray(manifest.optional_host_permissions) && manifest.optional_host_permissions.length > 0);
+  assert.deepEqual(manifest.optional_host_permissions, ['https://*/*', 'http://127.0.0.1/*', 'http://localhost/*']);
+  assert.equal(manifest.background?.service_worker, 'background.js');
+  assert.equal(manifest.options_ui?.page, 'options.html');
+  // Verify optional_host_permissions is genuinely wired to permissions.request + background proxy
+  const bgSrc = fs.readFileSync(path.join(ROOT, 'background.js'), 'utf8');
+  const optSrc = fs.readFileSync(path.join(ROOT, 'options.js'), 'utf8');
+  assert.match(bgSrc, /permissions\.contains/);
+  assert.match(optSrc, /permissions\.request/);
+  assert.match(optSrc, /permissions\.remove/);
 
   // web_accessible_resources must NOT expose to <all_urls>
   for (const war of manifest.web_accessible_resources || []) {

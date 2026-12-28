@@ -1,11 +1,12 @@
 {
   "name": "xjtu-courses",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "XJTU Courses — 西安交通大学本科生选课增强与可视化排课浏览器扩展（Manifest V3）",
   "license": "MIT",
   "scripts": {
     "test": "node --test test/*.test.cjs",
+    "test:browser": "node scripts/e2e-browser-smoke.cjs",
     "mock": "node scripts/mock-server.cjs",
     "pack": "node scripts/pack.cjs",
     "diff:diag": "node scripts/diff-diagnostic.cjs",

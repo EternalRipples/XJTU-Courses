@@ -6,6 +6,7 @@
 
 var NX = (typeof window !== 'undefined' ? (window.NX = window.NX || {}) : (globalThis.NX = globalThis.NX || {}));
 
+NX._isFirefoxPromiseApi = typeof browser !== 'undefined' && typeof browser.storage?.local?.get === 'function';
 NX.browser = typeof browser !== 'undefined' ? browser : (typeof chrome !== 'undefined' ? chrome : null);
 
 // ─── Core Constants & Build Safety Locks ──────────────────────
@@ -43,7 +44,7 @@ NX.parseReleaseVersion = function (value) {
 };
 
 const _extManifest = NX.browser?.runtime?.getManifest?.();
-NX.CUR_VER = _extManifest?.version || '1.0.0';
+NX.CUR_VER = _extManifest?.version || '1.1.0';
 const _releaseName = _extManifest?.version_name;
 const _releaseParsed = NX.parseReleaseVersion(_releaseName);
 const _manifestParsed = NX.parseReleaseVersion(NX.CUR_VER);
@@ -111,7 +112,12 @@ NX.state = {
   allCourses: [],           // StandardCourse[]
   selectedCourses: [],      // StandardCourse[]
   categoryCache: {},        // `${batchCode}:${campusId}:${cat}` -> StandardCourse[]
+  categoryMeta: {},         // `${batchCode}:${campusId}:${cat}` -> { totalCount, loadedCount, truncated }
   categoryLoadedAt: {},
+  _activeLoadCtrl: null,
+  _userSelectedBatchCode: '',
+  _userSelectedCampusId: '',
+  termStart: '',
   courseMap: new Map(),     // id -> StandardCourse
   capacityMap: {},          // id -> { capacity, enrolled, remaining, volunteers, ts }
   stageCart: [],            // StandardCourseSnapshot[]
@@ -339,15 +345,39 @@ NX.fmtTime = function (ts) {
     String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 };
 
-// ─── Storage (Chrome MV3 / Firefox / Local Mock Fallback) ─────
+// ─── Storage (Firefox Promise API / Chrome MV3 Callback API / Local Mock Fallback) ──
+NX.sendRuntimeMessage = function (msg) {
+  if (typeof browser !== 'undefined' && typeof browser.runtime?.sendMessage === 'function') {
+    return browser.runtime.sendMessage(msg);
+  }
+  if (typeof chrome !== 'undefined' && typeof chrome.runtime?.sendMessage === 'function') {
+    return new Promise((resolve, reject) => {
+      try {
+        chrome.runtime.sendMessage(msg, resp => {
+          if (chrome.runtime?.lastError) reject(new Error(chrome.runtime.lastError.message));
+          else resolve(resp);
+        });
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+  return Promise.resolve(null);
+};
+
 NX.store = {
   get(k) {
     const key = NX.SP + k;
-    if (NX.browser?.storage?.local?.get) {
+    if (typeof browser !== 'undefined' && typeof browser.storage?.local?.get === 'function') {
+      return browser.storage.local.get(key).then(d => (d ? d[key] : undefined), () => undefined);
+    }
+    if (typeof chrome !== 'undefined' && typeof chrome.storage?.local?.get === 'function') {
       return new Promise(resolve => {
         try {
-          const ret = NX.browser.storage.local.get(key, d => resolve(d ? d[key] : undefined));
-          if (ret && typeof ret.then === 'function') ret.then(d => resolve(d ? d[key] : undefined), () => resolve(undefined));
+          chrome.storage.local.get(key, d => {
+            if (chrome.runtime?.lastError) resolve(undefined);
+            else resolve(d ? d[key] : undefined);
+          });
         } catch (e) { resolve(undefined); }
       });
     }
@@ -360,14 +390,16 @@ NX.store = {
   },
   set(k, v) {
     const key = NX.SP + k;
-    if (NX.browser?.storage?.local?.set) {
+    if (typeof browser !== 'undefined' && typeof browser.storage?.local?.set === 'function') {
+      return browser.storage.local.set({ [key]: v });
+    }
+    if (typeof chrome !== 'undefined' && typeof chrome.storage?.local?.set === 'function') {
       return new Promise((resolve, reject) => {
         try {
-          const ret = NX.browser.storage.local.set({ [key]: v }, () => {
-            if (NX.browser?.runtime?.lastError) reject(new Error(NX.browser.runtime.lastError.message));
+          chrome.storage.local.set({ [key]: v }, () => {
+            if (chrome.runtime?.lastError) reject(new Error(chrome.runtime.lastError.message));
             else resolve();
           });
-          if (ret && typeof ret.then === 'function') ret.then(resolve, reject);
         } catch (e) { reject(e); }
       });
     }
@@ -383,11 +415,16 @@ NX.store = {
   },
   remove(k) {
     const key = NX.SP + k;
-    if (NX.browser?.storage?.local?.remove) {
+    if (typeof browser !== 'undefined' && typeof browser.storage?.local?.remove === 'function') {
+      return browser.storage.local.remove(key);
+    }
+    if (typeof chrome !== 'undefined' && typeof chrome.storage?.local?.remove === 'function') {
       return new Promise((resolve, reject) => {
         try {
-          const ret = NX.browser.storage.local.remove(key, () => resolve());
-          if (ret && typeof ret.then === 'function') ret.then(resolve, reject);
+          chrome.storage.local.remove(key, () => {
+            if (chrome.runtime?.lastError) reject(new Error(chrome.runtime.lastError.message));
+            else resolve();
+          });
         } catch (e) { reject(e); }
       });
     }
@@ -398,4 +435,60 @@ NX.store = {
       return Promise.reject(e);
     }
   },
+};
+
+// 按学号哈希 + 选课轮次隔离本地存储（跨学期/多人共用浏览器互不污染，且 key 中不存放明文学号）
+NX.hashScope = function (raw) {
+  const s = String(raw || '').trim();
+  if (!s) return 'anon';
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+};
+
+NX.scopedKey = function (baseKey, opts = {}) {
+  const sc = opts.studentCode !== undefined ? opts.studentCode : (NX.state?.studentCode || '');
+  const bc = opts.batchCode !== undefined ? opts.batchCode : (NX.state?.batchCode || '');
+  const safeBatch = String(bc || 'default').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 48) || 'default';
+  return baseKey + '__' + NX.hashScope(sc) + '__' + safeBatch;
+};
+
+NX.loadScoped = async function (baseKey, legacyKeys = [], opts = {}) {
+  const key = NX.scopedKey(baseKey, opts);
+  const val = await NX.store.get(key);
+  if (val !== undefined) return val;
+  for (const lk of legacyKeys || []) {
+    if (!lk || lk === key) continue;
+    const oldVal = await NX.store.get(lk);
+    if (oldVal !== undefined) {
+      await NX.store.set(key, oldVal).catch(() => {});
+      await NX.store.remove(lk).catch(() => {});
+      return oldVal;
+    }
+  }
+  return undefined;
+};
+
+NX.saveScoped = function (baseKey, value, opts = {}) {
+  return NX.store.set(NX.scopedKey(baseKey, opts), value);
+};
+
+// 将历史遗留在教务页面 localStorage 的 UI 偏好迁移至 chrome.storage.local 并清理原键
+NX.migrateLocalPref = async function (storeKey, legacyLocalKey, defaultVal) {
+  const saved = await NX.store.get(storeKey);
+  if (saved !== undefined && saved !== null && saved !== '') return saved;
+  try {
+    if (typeof localStorage !== 'undefined' && legacyLocalKey) {
+      const legacy = localStorage.getItem(legacyLocalKey);
+      if (legacy !== null && legacy !== '') {
+        await NX.store.set(storeKey, legacy).catch(() => {});
+        localStorage.removeItem(legacyLocalKey);
+        return legacy;
+      }
+    }
+  } catch (e) {}
+  return defaultVal;
 };

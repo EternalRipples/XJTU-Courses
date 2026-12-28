@@ -201,9 +201,17 @@ NX._xjtu.defaultSeason = function (now) {
 NX._xjtu.getPeriodRange = function (beginSec, endSec, season) {
   const key = season || NX.state?.season || 'winter';
   const table = (NX._xjtu.SEASONS[key] || NX._xjtu.SEASONS.winter).periods;
-  const bIdx = Math.max(0, Math.min(table.length - 1, (parseInt(beginSec, 10) || 1) - 1));
-  const eIdx = Math.max(bIdx, Math.min(table.length - 1, (parseInt(endSec, 10) || (bIdx + 1)) - 1));
-  return [table[bIdx][0], table[eIdx][1]];
+  const periodAt = sec => {
+    const n = Math.max(1, parseInt(sec, 10) || 1);
+    if (n <= table.length) return table[n - 1];
+    const last = table[table.length - 1];
+    const extra = n - table.length;
+    const start = last[1] + 5 + (extra - 1) * 50;
+    return [start, start + 45];
+  };
+  const bSec = Math.max(1, parseInt(beginSec, 10) || 1);
+  const eSec = Math.max(bSec, parseInt(endSec, 10) || bSec);
+  return [periodAt(bSec)[0], periodAt(eSec)[1]];
 };
 
 NX._xjtu.getPeriodTicks = function (season) {

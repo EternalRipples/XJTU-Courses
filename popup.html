@@ -93,6 +93,7 @@ body {
   line-height: 1.48;
 }
 .status.ok { color: var(--ok); background: #eaf6f0; border-color: #b7decb; }
+.status.warn { color: #9a5b08; background: #fef7e6; border-color: #f3d28a; }
 .status.err { color: var(--err); background: #fceef0; border-color: #ecc1c8; }
 .btn {
   display: block;
@@ -128,12 +129,13 @@ body {
     <div class="logo">
       <span class="xjtu-logo"><span class="tu">XJTU</span><span class="word">Courses</span></span>
     </div>
-    <span class="ver" id="ver">v1.0.0</span>
+    <span class="ver" id="ver">v1.1.0</span>
   </div>
   <div class="sub">西交本科生选课、中签参考与可视化排课工作台</div>
   <div id="status" class="status">正在检测当前标签页…</div>
   <button class="btn" id="launch">启动选课工作台</button>
   <button class="btn btn-sub" id="open-xkfw">前往本科生选课网 (xkfw)</button>
+  <button class="btn btn-sub" id="open-ai-auth">自定义 AI 域名跨域授权</button>
 </div>
 <script src="popup.js"></script>
 </body>
